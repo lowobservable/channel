@@ -34,3 +34,8 @@ set_property -dict {IOSTANDARD LVCMOS33 PACKAGE_PIN P15} [get_ports GMII_ETHERNE
 set_property -dict {IOSTANDARD LVCMOS33 PACKAGE_PIN P16} [get_ports GMII_ETHERNET_0_0_rxd[6]]
 set_property -dict {IOSTANDARD LVCMOS33 PACKAGE_PIN R16} [get_ports GMII_ETHERNET_0_0_rxd[5]]
 set_property -dict {IOSTANDARD LVCMOS33 PACKAGE_PIN T10} [get_ports GMII_ETHERNET_0_0_rxd[4]]
+
+set_property -dict { PACKAGE_PIN V13 IOSTANDARD LVCMOS33 } [get_ports { EBAZ_J3_3 }];
+set_property -dict { PACKAGE_PIN U12 IOSTANDARD LVCMOS33 } [get_ports { EBAZ_J3_4 }];
+set_property -dict { PACKAGE_PIN V15 IOSTANDARD LVCMOS33 } [get_ports { EBAZ_J5_3 }];
+set_property -dict { PACKAGE_PIN V12 IOSTANDARD LVCMOS33 } [get_ports { EBAZ_J5_4 }];

@@ -13,6 +13,7 @@ static void usage(char *cmd);
 static bool regs(struct chan_out *out);
 static bool sense_id(struct chan_out *out, uint8_t addr);
 static bool wrap_test(struct chan_out *out);
+static void fmt_wrap_wire(char *buf, char *name, int pin);
 
 int main(int argc, char **argv)
 {
@@ -135,31 +136,34 @@ struct wrap_test_case {
     uint32_t driver;
     char *driver_name;
     char *receiver_name;
+    int driver_pin;
+    int receiver_pin;
 };
 
+// Note this is NOT the IBM standard wrap wiring.
 struct wrap_test_case wrap_test_cases[] = {
-    { 0x00001, "Operational Out", "-" },
-    { 0x00002, "Service Out", "Data In" },
-    { 0x00004, "Hold Out", "Select In" },
-    { 0x00008, "Suppress Out", "Disconnect In" },
-    { 0x00010, "Command Out", "Request In" },
-    { 0x00020, "Data Out", "Service In" },
-    { 0x00040, "Address Out", "Metering In" },
-    { 0x00080, "Select Out", "Address In" },
-    { 0x00100, "Metering Out", "Status In" },
-    { 0x00200, "Clock Out", "Operational In" },
-    { 0x00400, "Mark 0 Out", "Mark 0 In" },
-    { 0x00800, "Data 0 Out", "Data 0 In" },
-    { 0x01000, "Data 1 Out", "Data 1 In" },
-    { 0x02000, "Data 2 Out", "Data 2 In" },
-    { 0x04000, "Data 3 Out", "Data 3 In" },
-    { 0x08000, "Data 4 Out", "Data 4 In" },
-    { 0x10000, "Data 5 Out", "Data 5 In" },
-    { 0x20000, "Data 6 Out", "Data 6 In" },
-    { 0x40000, "Data 7 Out", "Data 7 In" },
-    { 0x80000, "Bus Out Parity", "Bus In Parity" },
-    { 0xfffff, "ALL", "ALL" },
-    { 0x00000, "NONE", "NONE" }
+    { 0x00001, "Operational Out", "-", 51, -1 },
+    { 0x00002, "Service Out", "Data In", 73, 15 },
+    { 0x00004, "Hold Out", "Select In", 71, 57 },
+    { 0x00008, "Suppress Out", "Disconnect In", 75, 53 },
+    { 0x00010, "Command Out", "Request In", 37, 13 },
+    { 0x00020, "Data Out", "Service In", 33, 55 },
+    { 0x00040, "Address Out", "Metering In", 17, 11 },
+    { 0x00080, "Select Out", "Address In", 19, 39 },
+    { 0x00100, "Metering Out", "Status In", 31, 77 },
+    { 0x00200, "Clock Out", "Operational In", 70, 59 },
+    { 0x00400, "Mark 0 Out", "Mark 0 In", 29, 61 },
+    { 0x40000, "Data 0 Out", "Data 0 In", 69, 5 },
+    { 0x20000, "Data 1 Out", "Data 1 In", 7, 67 },
+    { 0x10000, "Data 2 Out", "Data 2 In", 49, 25 },
+    { 0x08000, "Data 3 Out", "Data 3 In", 27, 45 },
+    { 0x04000, "Data 4 Out", "Data 4 In", 21, 23 },
+    { 0x02000, "Data 5 Out", "Data 5 In", 63, 3 },
+    { 0x01000, "Data 6 Out", "Data 6 In", 43, 65 },
+    { 0x00800, "Data 7 Out", "Data 7 In", 1, 41 },
+    { 0x80000, "Bus Out Parity", "Bus In Parity", 9, 47 },
+    { 0xfffff, "ALL", "ALL", -1, -1 },
+    { 0x00000, "NONE", "NONE", -1, -1 }
 };
 
 bool wrap_test(struct chan_out *out)
@@ -168,8 +172,8 @@ bool wrap_test(struct chan_out *out)
         return false;
     }
 
-    printf("Driver          | Receiver        | Result\n");
-    printf("--------------- | --------------- | ------\n");
+    printf("Driver               | Receiver             | Result\n");
+    printf("-------------------- | -------------------- | ------\n");
 
     bool success = true;
 
@@ -185,14 +189,31 @@ bool wrap_test(struct chan_out *out)
             return false;
         }
 
+        char driver[50];
+        char receiver[50];
+
+        fmt_wrap_wire(driver, test_case->driver_name, test_case->driver_pin);
+        fmt_wrap_wire(receiver, test_case->receiver_name, test_case->receiver_pin);
+
         if (result == 0) {
-            printf("%-15s | %-15s | pass\n", test_case->driver_name, test_case->receiver_name);
+            printf("%-15s | %-15s | pass\n", driver, receiver);
         } else {
-            printf("%-15s | %-15s | FAIL\n", test_case->driver_name, test_case->receiver_name);
+            printf("%-15s | %-15s | FAIL\n", driver, receiver);
 
             success = false;
         }
     }
 
     return success;
+}
+
+static void fmt_wrap_wire(char *buf, char *name, int pin)
+{
+    sprintf(buf, "%-15s", name);
+
+    if (pin != -1) {
+        sprintf(buf + strlen(buf), " - %2d", pin);
+    } else {
+        strcat(buf + strlen(buf), "     ");
+    }
 }
