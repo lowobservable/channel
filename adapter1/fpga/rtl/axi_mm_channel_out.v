@@ -107,6 +107,10 @@ module axi_mm_channel_out (
     localparam REG_DEVICE_3 = 8'h18;
     localparam REG_DEVICE_4 = 8'h1c;
 
+    // TODO: Hoisted to allow debug through temporary debug register
+    reg [7:0] channel_state;
+    wire [15:0] channel_error;
+
     reg channel_enable = 0;
 
     reg [7:0] device_address;
@@ -361,8 +365,6 @@ module axi_mm_channel_out (
     end
 
     // The channel side of things...
-    reg [7:0] channel_state;
-
     localparam CHANNEL_STATE_IDLE = 0;
     localparam CHANNEL_STATE_START_1 = 1;
     localparam CHANNEL_STATE_START_2 = 2;
@@ -397,7 +399,6 @@ module axi_mm_channel_out (
     reg channel_burst = 0;
     wire channel_connected;
     wire channel_request;
-    wire [15:0] channel_error;
 
     assign channel_data_direction = { 1'b1, command[0] };
 
@@ -627,15 +628,34 @@ module axi_mm_channel_out (
 
                 CHANNEL_STATE_REQUEST_2:
                 begin
-                    if (channel_connected)
-                    begin
-                        channel_state <= CHANNEL_STATE_CONNECTED;
-                    end
+                    channel_out_tready <= 1;
 
-                    // TODO: A seperate connected event may be required so we
-                    // can determine if the requestor did not respond.
-                    // Alternatavely we could try peeking when TVALID without
-                    // asserting TREADY but that would not be correct.
+                    if (channel_out_tready && channel_out_tvalid)
+                    begin
+                        channel_out_tready <= 0;
+
+                        if (channel_out_tdata[23:16] == 8'h00) // XXX - Ack
+                        begin
+                            // TODO: Device address available in tdata[15:8]
+
+                            channel_state <= CHANNEL_STATE_CONNECTED;
+                        end
+                        else if (channel_out_tdata[23:16] == 8'hff) // XXX - Error
+                        begin
+                            // Address not operational error here means that no
+                            // device intercepted the 'select in', 'request in'
+                            // likely got deasserted while we were attempting to
+                            // select the requestor.
+                            if (channel_out_tdata[15:8] == 8'h02)
+                            begin
+                                channel_state <= CHANNEL_STATE_IDLE;
+                            end
+                            else
+                            begin
+                                channel_state <= CHANNEL_STATE_TODO;
+                            end
+                        end
+                    end
                 end
 
                 CHANNEL_STATE_CONNECTED:

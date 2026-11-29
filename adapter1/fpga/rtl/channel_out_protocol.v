@@ -23,7 +23,7 @@ module channel_out_protocol (
     // 2222 1111 1111 11
     // 3210 9876 5432 1098 7654 3210
     // ---- ---- ---- ---- ---- ----
-    //        1h 0000 0000 0000 0000 - Select Requestor  -> Service | Status | Error
+    //        1h 0000 0000 0000 0000 - Select Requestor  -> Ack | Error
     //    C   2h AAAA AAAA CCCC CCCC - Initial Selection -> Status | Error
     //    ^
     //    +------ Command Chaining
@@ -43,7 +43,7 @@ module channel_out_protocol (
     input wire in_tvalid,
     output reg in_tready,
 
-    // 0000 0000                     - Ack ("null")
+    // 0000 0000 AAAA AAAA           - Ack ("null")
     // IS P   1h AAAA AAAA SSSS SSSS - Status
     // ^^ ^-- Parity valid
     // |+---- Short busy
@@ -142,21 +142,20 @@ module channel_out_protocol (
     localparam STATE_SELECT_REQUESTOR_4 = 24;
     localparam STATE_SELECT_REQUESTOR_5 = 25;
     localparam STATE_SELECT_REQUESTOR_6 = 26;
-    localparam STATE_SELECT_REQUESTOR_7 = 27;
-    localparam STATE_DATA_TRANSFER_1 = 28;
-    localparam STATE_DATA_TRANSFER_2 = 29;
-    localparam STATE_DATA_TRANSFER_3 = 30;
-    localparam STATE_DATA_TRANSFER_4 = 31;
-    localparam STATE_DATA_TRANSFER_5 = 32;
-    localparam STATE_DATA_TRANSFER_6 = 33;
-    localparam STATE_DATA_TRANSFER_7 = 34;
-    localparam STATE_ENDING_1 = 35;
-    localparam STATE_ENDING_2 = 36;
-    localparam STATE_ENDING_3 = 37;
-    localparam STATE_ENDING_4 = 38;
-    localparam STATE_ENDING_5 = 39;
-    localparam STATE_ENDING_6 = 40;
-    localparam STATE_ENDING_7 = 41;
+    localparam STATE_DATA_TRANSFER_1 = 27;
+    localparam STATE_DATA_TRANSFER_2 = 28;
+    localparam STATE_DATA_TRANSFER_3 = 29;
+    localparam STATE_DATA_TRANSFER_4 = 30;
+    localparam STATE_DATA_TRANSFER_5 = 31;
+    localparam STATE_DATA_TRANSFER_6 = 32;
+    localparam STATE_DATA_TRANSFER_7 = 33;
+    localparam STATE_ENDING_1 = 34;
+    localparam STATE_ENDING_2 = 35;
+    localparam STATE_ENDING_3 = 36;
+    localparam STATE_ENDING_4 = 37;
+    localparam STATE_ENDING_5 = 38;
+    localparam STATE_ENDING_6 = 39;
+    localparam STATE_ENDING_7 = 40;
 
     reg [7:0] state = STATE_SYSTEM_RESET;
     reg [7:0] next_state;
@@ -998,40 +997,26 @@ module channel_out_protocol (
                 next_operational_out = 1;
                 next_hold_out = 1;
                 next_select_out = 1;
+
+                // SPEC: When the channel recognizes the address, 'command out'
+                // is sent to the control unit, indicating proceed.
                 next_command_out = 1;
 
                 next_connected = 1;
 
-                if (a_operational_in && !a_select_in && !a_status_in && !a_service_in)
+                if (!operational_in_violation && !a_select_in && !a_status_in && !a_service_in)
                 begin
                     if (!a_address_in)
                     begin
-                        next_state = STATE_SELECT_REQUESTOR_7;
+                        next_connected = a_operational_in;
+
+                        next_out_tdata = out_ack(1);
+                        next_out_tvalid = 1;
+
+                        next_state = STATE_WAIT;
                     end
                 end
                 else
-                begin
-                    protocol_violation;
-                end
-            end
-
-            STATE_SELECT_REQUESTOR_7:
-            begin
-                next_operational_out = 1;
-                next_hold_out = 1;
-                next_select_out = 1;
-
-                next_connected = 1;
-
-                if (a_operational_in && a_service_in && !a_select_in && !a_address_in && !a_status_in)
-                begin
-                    next_state = STATE_DATA_TRANSFER_1;
-                end
-                if (a_operational_in && a_status_in && !a_select_in && !a_address_in && !a_service_in)
-                begin
-                    next_state = STATE_ENDING_1;
-                end
-                else if (!a_operational_in || a_select_in || a_address_in)
                 begin
                     protocol_violation;
                 end
@@ -1186,7 +1171,7 @@ module channel_out_protocol (
                 begin
                     if (!a_service_in)
                     begin
-                        next_out_tdata = 24'b0;
+                        next_out_tdata = out_ack(1);
                         next_out_tvalid = 1;
 
                         next_state = STATE_WAIT;
@@ -1211,7 +1196,7 @@ module channel_out_protocol (
                 begin
                     if (!a_service_in)
                     begin
-                        next_out_tdata = 24'b0;
+                        next_out_tdata = out_ack(1);
                         next_out_tvalid = 1;
 
                         next_state = STATE_WAIT;
@@ -1255,7 +1240,7 @@ module channel_out_protocol (
 
                 if (a_operational_in && a_status_in && !a_select_in && !a_address_in && !a_service_in)
                 begin
-                    next_out_tdata = { 3'b0, bus_in_parity_valid, 4'h1, address, a_bus_in };
+                    next_out_tdata = out_status(a_bus_in, bus_in_parity_valid, 0, 0);
                     next_out_tvalid = 1;
 
                     next_state = STATE_ENDING_3;
@@ -1373,7 +1358,7 @@ module channel_out_protocol (
                 begin
                     if (!a_status_in)
                     begin
-                        next_out_tdata = 24'b0;
+                        next_out_tdata = out_ack(1);
                         next_out_tvalid = 1;
 
                         next_state = STATE_WAIT;
@@ -1399,7 +1384,7 @@ module channel_out_protocol (
                 begin
                     if (!a_status_in)
                     begin
-                        next_out_tdata = 24'b0;
+                        next_out_tdata = out_ack(1);
                         next_out_tvalid = 1;
 
                         next_state = STATE_WAIT;
@@ -1486,6 +1471,16 @@ module channel_out_protocol (
         next_state = STATE_ERROR;
     end
     endtask
+
+    function [23:0] out_ack (
+        // verilator lint_off UNUSEDSIGNAL
+        input dummy
+        // verilator lint_on UNUSEDSIGNAL
+    );
+    begin
+        out_ack = { 8'h00, address, 8'h00 };
+    end
+    endfunction
 
     function [23:0] out_status (
         input [7:0] status,

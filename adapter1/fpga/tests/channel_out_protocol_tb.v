@@ -337,7 +337,7 @@ module channel_out_protocol_tb;
                 exec({ 8'h06, 16'h00 }, out); // Accept Data
             end
 
-            `assert_equal(out, 24'h00, "response should be acknowledgement");
+            `assert_equal(out, 24'h001a00, "response should be acknowledgement with address");
         end
 
         `assert_equal(cu.count, 6, "count should be 6");
@@ -350,7 +350,7 @@ module channel_out_protocol_tb;
 
         exec({ 8'h03, 16'h00 }, out); // Accept Status - No Chaining
 
-        `assert_equal(out, 24'h00, "response should be acknowledgement");
+        `assert_equal(out, 24'h001a00, "response should be acknowledgement with address");
 
         `assert_low(cu.command_chaining, "no command chaining");
 
@@ -401,7 +401,7 @@ module channel_out_protocol_tb;
                 exec({ 8'h05, byte, 8'h00 }, out); // Send Data
             end
 
-            `assert_equal(out, 24'h00, "response should be acknowledgement");
+            `assert_equal(out, 24'h001a00, "response should be acknowledgement with address");
         end
 
         `assert_equal(cu.count, 6, "count should be 6");
@@ -414,7 +414,7 @@ module channel_out_protocol_tb;
 
         exec({ 8'h03, 16'h00 }, out); // Accept Status - No Chaining
 
-        `assert_equal(out, 24'h00, "response should be acknowledgement");
+        `assert_equal(out, 24'h001a00, "response should be acknowledgement with address");
 
         `assert_low(cu.command_chaining, "no command chaining");
 
@@ -466,7 +466,7 @@ module channel_out_protocol_tb;
                 exec({ 8'h06, 16'h00 }, out); // Accept Data
             end
 
-            `assert_equal(out, 24'h00, "response should be acknowledgement");
+            `assert_equal(out, 24'h001a00, "response should be acknowledgement with address");
         end
 
         `assert_equal(cu.count, 6, "count should be 6");
@@ -479,7 +479,7 @@ module channel_out_protocol_tb;
 
         exec({ 8'h13, 16'h00 }, out); // Accept Status - Command Chaining
 
-        `assert_equal(out, 24'h00, "response should be acknowledgement");
+        `assert_equal(out, 24'h001a00, "response should be acknowledgement with address");
 
         `assert_high(cu.command_chaining, "command chaining");
 
@@ -515,13 +515,17 @@ module channel_out_protocol_tb;
 
         exec({ 8'h01, 16'h00 }, out); // Select Requestor
 
+        `assert_equal(out, 24'h001a00, "response should be acknowledgement with address");
+
+        sink.recv(out);
+
         `assert_equal(out[23:16], 8'h11, "response should be status with valid parity");
         `assert_equal(out[15:8], 8'h1a, "address should be 1A");
         `assert_equal(out[7:0], 8'h85, "status should be ATTN + DE + UX");
 
         exec({ 8'h03, 16'h00 }, out); // Accept Status - No Chaining
 
-        `assert_equal(out, 24'h00, "response should be acknowledgement");
+        `assert_equal(out, 24'h001a00, "response should be acknowledgement with address");
 
         @(posedge clk);
 
