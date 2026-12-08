@@ -13,7 +13,7 @@
 
 int mock_cu_open(struct mock_cu *mock_cu, int mem_fd)
 {
-    mock_cu->base_addr = 0x40001000;
+    mock_cu->base_addr = 0x40010000;
 
     if ((mock_cu->base = real_map(mock_cu->base_addr, REGS_SIZE, mem_fd)) == NULL) {
         return -1;

@@ -16,7 +16,19 @@
 
 // The channel out protocol module translates the parallel channel sequences
 // to the bus and tag signals.
-module channel_out_protocol (
+module channel_out_protocol #(
+    parameter CLOCKS_PER_100_NS = 5, // 50 MHz clock period is 20 ns
+
+    parameter SYSTEM_RESET_DURATION_100_NS = 60, // 6 μs, reduce this for tests
+    parameter BUS_IN_SKEW_DELAY_100_NS = 1, // 100 ns
+    parameter BUS_OUT_SKEW_DELAY_100_NS = 1, // 100 ns
+    parameter ADDRESS_BUS_OUT_SKEW_DELAY_100_NS = 3, // 250 ns
+    parameter ADDRESS_OUT_SELECT_OUT_DELAY_100_NS = 4, // 400 ns
+    parameter HOLD_OUT_DELAY_100_NS = 40, // 4 μs, reduce this for tests
+    parameter SUPPRESS_STATUS_DELAY_100_NS = 3, // 250 ns
+    parameter COMMAND_CHAINING_DELAY_100_NS = 3, // 250 ns
+    parameter SELECT_OUT_IN_TIMEOUT_100_NS = 144 // 14.4 μs
+) (
     input wire clk,
     input wire reset,
 
@@ -98,18 +110,6 @@ module channel_out_protocol (
     output reg a_service_out,
     output reg a_suppress_out
 );
-    parameter CLOCKS_PER_100_NS = 5; // 50 MHz clock period is 20 ns
-
-    parameter SYSTEM_RESET_DURATION_100_NS = 60; // 6 μs, reduce this for tests
-    parameter BUS_IN_SKEW_DELAY_100_NS = 1; // 100 ns
-    parameter BUS_OUT_SKEW_DELAY_100_NS = 1; // 100 ns
-    parameter ADDRESS_BUS_OUT_SKEW_DELAY_100_NS = 3; // 250 ns
-    parameter ADDRESS_OUT_SELECT_OUT_DELAY_100_NS = 4; // 400 ns
-    parameter HOLD_OUT_DELAY_100_NS = 40; // 4 μs, reduce this for tests
-    parameter SUPPRESS_STATUS_DELAY_100_NS = 3; // 250 ns
-    parameter COMMAND_CHAINING_DELAY_100_NS = 3; // 250 ns
-    parameter SELECT_OUT_IN_TIMEOUT_100_NS = 144; // 14.4 μs
-
     localparam ERROR_INVALID_IN = 8'h01;
     localparam ERROR_ADDRESS_NOT_OPERATIONAL = 8'h02;
     localparam ERROR_INITIAL_SELECTION_ADDRESS_MISMATCH = 8'h06;

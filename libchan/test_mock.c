@@ -15,6 +15,9 @@
 #include "chan.h"
 #include "mock_cu.h"
 
+#define REG_CHANNEL(R) (R)
+#define REG_DEVICE(D, R) (0x400 | ((D) << 2) | (R))
+
 static bool test_unsolicited_status_device_disabled(struct chan_out *out, struct mock_cu *mock_cu);
 static bool test_unsolicited_status_device_enabled(struct chan_out *out, struct mock_cu *mock_cu);
 static bool test_exec_device_disabled(struct chan_out *out, struct mock_cu *mock_cu);
@@ -84,7 +87,7 @@ int main(void)
     return EXIT_SUCCESS;
 }
 
-bool test_unsolicited_status_device_disabled(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_unsolicited_status_device_disabled(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_unsolicited_status_device_disabled\n");
 
@@ -99,7 +102,7 @@ bool test_unsolicited_status_device_disabled(struct chan_out *out, struct mock_c
     bool status_stacked = false;
 
     for (attempt = 1; attempt <= 5; attempt++) {
-        if (out->regs[5] & 0x00004000) {
+        if (out->regs[REG_DEVICE(0xff, 1)] & 0x00004000) {
             status_stacked = true;
             break;
         }
@@ -154,7 +157,7 @@ bool test_unsolicited_status_device_disabled(struct chan_out *out, struct mock_c
     return true;
 }
 
-bool test_unsolicited_status_device_enabled(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_unsolicited_status_device_enabled(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_unsolicited_status_device_enabled\n");
 
@@ -205,7 +208,7 @@ bool test_unsolicited_status_device_enabled(struct chan_out *out, struct mock_cu
     return true;
 }
 
-bool test_exec_device_disabled(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_exec_device_disabled(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_exec_device_disabled\n");
 
@@ -226,7 +229,7 @@ bool test_exec_device_disabled(struct chan_out *out, struct mock_cu *mock_cu)
     return true;
 }
 
-bool test_exec_device_not_operational(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_exec_device_not_operational(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_exec_device_not_operational\n");
 
@@ -247,7 +250,7 @@ bool test_exec_device_not_operational(struct chan_out *out, struct mock_cu *mock
     return true;
 }
 
-bool test_exec_status_pending(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_exec_status_pending(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_exec_status_pending\n");
 
@@ -262,7 +265,7 @@ bool test_exec_status_pending(struct chan_out *out, struct mock_cu *mock_cu)
     bool status_pending = false;
 
     for (attempt = 1; attempt <= 5; attempt++) {
-        if (out->regs[5] & 0x00008000) {
+        if (out->regs[REG_DEVICE(0xff, 1)] & 0x00008000) {
             status_pending = true;
             break;
         }
@@ -289,7 +292,7 @@ bool test_exec_status_pending(struct chan_out *out, struct mock_cu *mock_cu)
     return true;
 }
 
-bool test_exec_device_busy(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_exec_device_busy(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_exec_device_busy\n");
 
@@ -310,7 +313,7 @@ bool test_exec_device_busy(struct chan_out *out, struct mock_cu *mock_cu)
     return true;
 }
 
-bool test_exec_reserved_command(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_exec_reserved_command(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_exec_reserved_command\n");
 
@@ -331,7 +334,7 @@ bool test_exec_reserved_command(struct chan_out *out, struct mock_cu *mock_cu)
     return true;
 }
 
-bool test_exec_immediate_command(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_exec_immediate_command(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_exec_immediate_command\n");
 
@@ -359,7 +362,7 @@ bool test_exec_immediate_command(struct chan_out *out, struct mock_cu *mock_cu)
     return true;
 }
 
-bool test_exec_read_command(char *case_name, struct chan_out *out, uint16_t count, struct mock_cu *mock_cu, uint16_t mock_cu_limit, uint16_t expected_count)
+static bool test_exec_read_command(char *case_name, struct chan_out *out, uint16_t count, struct mock_cu *mock_cu, uint16_t mock_cu_limit, uint16_t expected_count)
 {
     printf("TEST: test_exec_read_command_%s\n", case_name);
 
@@ -403,7 +406,7 @@ bool test_exec_read_command(char *case_name, struct chan_out *out, uint16_t coun
     return true;
 }
 
-bool test_exec_write_command(char *case_name, struct chan_out *out, uint16_t count, struct mock_cu *mock_cu, uint16_t mock_cu_limit, uint16_t expected_count)
+static bool test_exec_write_command(char *case_name, struct chan_out *out, uint16_t count, struct mock_cu *mock_cu, uint16_t mock_cu_limit, uint16_t expected_count)
 {
     printf("TEST: test_exec_write_command_%s\n", case_name);
 
@@ -443,7 +446,7 @@ bool test_exec_write_command(char *case_name, struct chan_out *out, uint16_t cou
     return true;
 }
 
-bool test_command_chaining(struct chan_out *out, struct mock_cu *mock_cu)
+static bool test_command_chaining(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_command_chaining\n");
 
@@ -498,14 +501,14 @@ bool test_command_chaining(struct chan_out *out, struct mock_cu *mock_cu)
     return true;
 }
 
-void buf_arrange(uint8_t *buf, size_t count)
+static void buf_arrange(uint8_t *buf, size_t count)
 {
     for (size_t index = 0; index < count; index++) {
         buf[index] = index + 1;
     }
 }
 
-bool buf_assert(uint8_t *buf, size_t count)
+static bool buf_assert(uint8_t *buf, size_t count)
 {
     int bad_count = 0;
 

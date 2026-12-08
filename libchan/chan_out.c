@@ -10,15 +10,10 @@
 
 #include "chan.h"
 
-#define REGS_SIZE 1024
+#define REGS_SIZE 8192
 
-#define REG_CHANNEL_1 0
-#define REG_CHANNEL_3 2
-#define REG_CHANNEL_4 3
-#define REG_DEVICE_1 4
-#define REG_DEVICE_2 5
-#define REG_DEVICE_3 6
-#define REG_DEVICE_4 7
+#define REG_CHANNEL(R) (R)
+#define REG_DEVICE(D, R) (0x400 | ((D) << 2) | (R))
 
 #define CHAN_OUT_IS_SEND_CMD(C) ((C) & 0x01)
 #define CHAN_OUT_IS_RECV_CMD(C) (!((C) & 0x01))
@@ -60,8 +55,8 @@ int chan_out_close(struct chan_out *out, bool reset)
     }
 
     if (reset) {
-        out->regs[REG_CHANNEL_1] = false;
-        out->regs[REG_CHANNEL_3] = false;
+        out->regs[REG_CHANNEL(0)] = 0x00000000;
+        out->regs[REG_CHANNEL(2)] = 0x00000000;
     }
 
     int result = 0;
@@ -83,7 +78,7 @@ bool chan_out_is_enabled(struct chan_out *out)
         return false;
     }
 
-    return (out->regs[REG_CHANNEL_1] & 0x00000001);
+    return (out->regs[REG_CHANNEL(0)] & 0x00000001);
 }
 
 int chan_out_config(struct chan_out *out, bool enable, bool frontend_enable)
@@ -92,8 +87,8 @@ int chan_out_config(struct chan_out *out, bool enable, bool frontend_enable)
         return CHAN_ERR_ARGS;
     }
 
-    out->regs[REG_CHANNEL_1] = enable;
-    out->regs[REG_CHANNEL_3] = frontend_enable;
+    out->regs[REG_CHANNEL(0)] = enable;
+    out->regs[REG_CHANNEL(2)] = frontend_enable;
 
     return 0;
 }
@@ -104,7 +99,7 @@ int chan_out_dev_config(struct chan_out *out, uint8_t addr, bool enable)
         return CHAN_ERR_ARGS;
     }
 
-    out->regs[REG_DEVICE_1] = (addr << 24) | enable;
+    out->regs[REG_DEVICE(addr, 0)] = enable;
 
     return 0;
 }
@@ -115,11 +110,7 @@ int chan_out_test(struct chan_out *out, uint8_t addr, uint8_t *status)
         return CHAN_ERR_ARGS;
     }
 
-    if (addr != (out->regs[REG_DEVICE_1] & 0xff000000) >> 24) {
-        return -999;
-    }
-
-    uint32_t reg = out->regs[REG_DEVICE_2];
+    uint32_t reg = out->regs[REG_DEVICE(addr, 1)];
 
     bool pending = (reg & 0x00008000);
 
@@ -129,7 +120,7 @@ int chan_out_test(struct chan_out *out, uint8_t addr, uint8_t *status)
 
     // Clear pending status, this must only be done if the read above resulted
     // in pending status to avoid missing pending status.
-    out->regs[REG_DEVICE_2] = 0x00008000;
+    out->regs[REG_DEVICE(addr, 1)] = 0x00008000;
 
     if (status != NULL) {
         *status = (reg & 0x00ff0000) >> 16;
@@ -142,10 +133,6 @@ int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flag
 {
     if (out == NULL) {
         return CHAN_ERR_ARGS;
-    }
-
-    if (!chan_out_is_enabled(out)) {
-        return CHAN_ERR_CHANNEL_STATE;
     }
 
     // TODO: This would not apply if a skip flag is implemented.
@@ -161,28 +148,37 @@ int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flag
         return CHAN_ERR_DMA_SIZE;
     }
 
+    if (!chan_out_is_enabled(out)) {
+        return CHAN_ERR_CHANNEL_STATE;
+    }
+
+    if (!(out->regs[REG_DEVICE(addr, 0)] & 0x00000001)) {
+        return CHAN_ERR_DEVICE_STATE;
+    }
+
+    uint32_t reg = out->regs[REG_DEVICE(addr, 1)];
+
+    if (reg & 0x00000001) {
+        return CHAN_ERR_START_PENDING;
+    }
+
+    if (reg & 0x00008000) {
+        return CHAN_ERR_STATUS_PENDING;
+    }
+
     if (CHAN_OUT_IS_SEND_CMD(cmd) && buf != NULL) {
         udmabuf_copy_to_dma(&out->udmabuf, buf, count);
     }
 
-    if (addr != (out->regs[REG_DEVICE_1] & 0xff000000) >> 24) {
-        return -999;
-    }
+    out->regs[REG_DEVICE(addr, 2)] = (((uint16_t) count) << 16) | (flags << 8) | cmd;
+    out->regs[REG_DEVICE(addr, 3)] = out->udmabuf.addr;
+    out->regs[REG_DEVICE(addr, 1)] = 0x00000001;
 
-    // Start pending...
-    if (out->regs[REG_DEVICE_2] & 0x00000001) {
-        return CHAN_ERR_START_PENDING;
-    }
-
-    out->regs[REG_DEVICE_3] = (((uint16_t) count) << 16) | (flags << 8) | cmd;
-    out->regs[REG_DEVICE_4] = out->udmabuf.addr;
-    out->regs[REG_DEVICE_2] = 0x00000001;
-
-    while (out->regs[REG_DEVICE_2] & 0x00000001) {
+    while (out->regs[REG_DEVICE(addr, 1)] & 0x00000001) {
         usleep(1000); // 1 ms
     }
 
-    uint8_t condition_code = (out->regs[REG_DEVICE_2] & 0x000000f0) >> 4;
+    uint8_t condition_code = (out->regs[REG_DEVICE(addr, 1)] & 0x000000f0) >> 4;
 
     if (condition_code != 0) {
         switch (condition_code) {
@@ -209,7 +205,7 @@ int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flag
     return 0;
 }
 
-ssize_t chan_out_complete(struct chan_out *out, uint8_t cmd, void *buf, size_t count)
+ssize_t chan_out_complete(struct chan_out *out, uint8_t addr, uint8_t cmd, void *buf, size_t count)
 {
     if (out == NULL) {
         return CHAN_ERR_ARGS;
@@ -224,7 +220,7 @@ ssize_t chan_out_complete(struct chan_out *out, uint8_t cmd, void *buf, size_t c
         return CHAN_ERR_DMA_SIZE;
     }
 
-    size_t residual_count = (out->regs[REG_DEVICE_3] & 0xffff0000) >> 16;
+    size_t residual_count = (out->regs[REG_DEVICE(addr, 2)] & 0xffff0000) >> 16;
     size_t transfer_count = count - residual_count;
 
     if (CHAN_OUT_IS_RECV_CMD(cmd) && buf != NULL) {
@@ -245,13 +241,13 @@ int chan_out_wrap_test(struct chan_out *out, uint32_t driver, uint32_t *receiver
         return CHAN_ERR_CHANNEL_STATE;
     }
 
-    out->regs[REG_CHANNEL_3] = ((driver & 0x000fffff) << 12) | 0x00000100 | (out->regs[REG_CHANNEL_3] & 0x000000ff);
+    out->regs[REG_CHANNEL(2)] = ((driver & 0x000fffff) << 12) | 0x00000100 | (out->regs[REG_CHANNEL(2)] & 0x000000ff);
 
     usleep(50000); // 50 ms
 
-    uint32_t value = (out->regs[REG_CHANNEL_4] >> 12) & 0x000fffff;
+    uint32_t value = (out->regs[REG_CHANNEL(3)] >> 12) & 0x000fffff;
 
-    out->regs[REG_CHANNEL_3] &= ~0x00000100;
+    out->regs[REG_CHANNEL(2)] &= ~0x00000100;
 
     if (receiver != NULL) {
         *receiver = value;
@@ -266,10 +262,10 @@ void chan_out_debug(struct chan_out *out)
         return;
     }
 
-    for (int index = 0; index < 8; index++) {
-        uint32_t reg = out->regs[index];
+    for (int index = 0; index < 4; index++) {
+        uint32_t reg = out->regs[REG_CHANNEL(index)];
 
-        printf("R%d: %.8x", index, reg);
+        printf("%.4x -- %d: %.8x", REG_CHANNEL(index) * 4, index, reg);
 
         if (index == 0) {
             if (reg & 0x00000001) {
@@ -283,13 +279,30 @@ void chan_out_debug(struct chan_out *out)
             if (reg & 0x00000100) {
                 printf(" [WrapEn]");
             }
-        } else if (index == 4) {
+        }
+
+        printf("\n");
+    }
+}
+
+void chan_out_dev_debug(struct chan_out *out, uint8_t addr)
+{
+    if (out == NULL) {
+        return;
+    }
+
+    for (int index = 0; index < 4; index++) {
+        uint32_t reg = out->regs[REG_DEVICE(addr, index)];
+
+        printf("%.4x %.2x %d: %.8x", REG_DEVICE(addr, index) * 4, addr, index, reg);
+
+        if (index == 0) {
             if (reg & 0x00000001) {
                 printf(" [DevEn]");
             }
 
             printf(" [Addr = %.2x]", (reg & 0xff000000) >> 24);
-        } else if (index == 5) {
+        } else if (index == 1) {
             if (reg & 0x00008000) {
                 printf(" [StP]");
 
@@ -313,7 +326,7 @@ void chan_out_debug(struct chan_out *out)
             } else {
                 printf(" [Cond = %d]", (int) ((reg & 0x000000f0) >> 4));
             }
-        } else if (index == 6) {
+        } else if (index == 2) {
             printf(" [Cmd = %.2x]", reg & 0x000000ff);
             printf(" [Count = %d]", (int) ((reg & 0xffff0000) >> 16));
 

@@ -1,6 +1,9 @@
 `default_nettype none
 
-module tee (
+module tee #(
+    parameter PRIORITY = 1'b1,
+    parameter BYPASS = 1'b0
+) (
     input wire clk,
 
     // Parallel Channel "B"...
@@ -64,9 +67,6 @@ module tee (
     output reg selection_x,
     input wire selection_y
 );
-    parameter PRIORITY = 1'b1;
-    parameter BYPASS = 1'b0;
-
     always @(posedge clk)
     begin
         b_bus_in <= a_bus_in | bus_in;

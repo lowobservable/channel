@@ -10,7 +10,7 @@
 #include <chan.h>
 
 static void usage(char *cmd);
-static bool regs(struct chan_out *out);
+static bool regs(struct chan_out *out, bool selected_devs[static 256]);
 static bool sense_id(struct chan_out *out, uint8_t addr);
 static bool wrap_test(struct chan_out *out);
 static void fmt_wrap_wire(char *buf, char *name, int pin);
@@ -20,11 +20,28 @@ int main(int argc, char **argv)
     bool ignore_state = false;
     bool reset_on_close = true;
 
+    bool selected_devs[256];
     uint8_t dev_addr;
 
     if (argc == 1 || strcmp(argv[1], "regs") == 0) {
         ignore_state = true;
         reset_on_close = false;
+
+        // Select all devices by default.
+        for (int index = 0; index < 256; index++) {
+            selected_devs[index] = (argc < 3);
+        }
+
+        if (argc > 2) {
+            for (int index = 2; index < argc; index++) {
+                if (!chan_parse_dev_addr(argv[index], &dev_addr)) {
+                    printf("Invalid device address: %s\n", argv[index]);
+                    return EXIT_FAILURE;
+                }
+
+                selected_devs[dev_addr] = true;
+            }
+        }
     } else if (argc > 1 && strcmp(argv[1], "dev") == 0) {
         if (argc < 4) {
             usage(argv[0]);
@@ -59,7 +76,7 @@ int main(int argc, char **argv)
     bool success = false;
 
     if (argc == 1 || strcmp(argv[1], "regs") == 0) {
-        success = regs(&out);
+        success = regs(&out, selected_devs);
     } else if (argc == 4 && strcmp(argv[1], "dev") == 0 && strcmp(argv[3], "id") == 0) {
         success = sense_id(&out, dev_addr);
     } else if (strcmp(argv[1], "wrap") == 0) {
@@ -75,22 +92,30 @@ int main(int argc, char **argv)
     return (success ? EXIT_SUCCESS : EXIT_FAILURE);
 }
 
-void usage(char *cmd)
+static void usage(char *cmd)
 {
     printf("Usage:\n");
-    printf("  %s [regs]\n", cmd);
+    printf("  %s [regs [aa ...]]\n", cmd);
     printf("  %s dev aa id\n", cmd);
     printf("  %s wrap\n", cmd);
 }
 
-bool regs(struct chan_out *out)
+static bool regs(struct chan_out *out, bool selected_devs[static 256])
 {
     chan_out_debug(out);
+
+    for (int index = 0; index < 256; index++) {
+        if (selected_devs[index]) {
+            printf("\n");
+
+            chan_out_dev_debug(out, index);
+        }
+    }
 
     return true;
 }
 
-bool sense_id(struct chan_out *out, uint8_t addr)
+static bool sense_id(struct chan_out *out, uint8_t addr)
 {
     if (chan_out_config(out, true, true) < 0) {
         return false;
@@ -166,7 +191,7 @@ struct wrap_test_case wrap_test_cases[] = {
     { 0x00000, "NONE", "NONE", -1, -1 }
 };
 
-bool wrap_test(struct chan_out *out)
+static bool wrap_test(struct chan_out *out)
 {
     if (chan_out_config(out, false, true) < 0) {
         return false;

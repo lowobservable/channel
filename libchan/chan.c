@@ -55,7 +55,7 @@ ssize_t chan_exec(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flags
         return CHAN_ERR_EXEC_STATUS;
     }
 
-    return chan_out_complete(out, cmd, buf, count);
+    return chan_out_complete(out, addr, cmd, buf, count);
 }
 
 ssize_t chan_exec_basic_sense(struct chan_out *out, uint8_t addr, void *buf, size_t count, uint8_t *status)

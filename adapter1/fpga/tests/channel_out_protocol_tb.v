@@ -68,13 +68,17 @@ module channel_out_protocol_tb;
         .a_suppress_out(suppress_out)
     );
 
-    axis_source_bfm source (
+    axis_source_bfm #(
+        .DATA_WIDTH(24)
+    ) source (
         .aclk(clk),
 
         .m_axi_tready(protocol.in_tready)
     );
 
-    axis_sink_bfm sink (
+    axis_sink_bfm #(
+        .DATA_WIDTH(24)
+    ) sink (
         .aclk(clk),
 
         .s_axi_tdata(protocol.out_tdata),
@@ -97,6 +101,7 @@ module channel_out_protocol_tb;
         .mock_short_busy(cu_mock_short_busy),
         .mock_request(cu_mock_request),
         .mock_limit(cu_mock_limit),
+        .mock_split_ending_sequence(1'b0),
 
         .b_bus_in(bus_in),
         .b_bus_in_parity(bus_in_parity),

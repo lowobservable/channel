@@ -14,24 +14,27 @@
 
 `default_nettype none
 
-module axil_master_bfm (
+module axil_master_bfm #(
+    parameter ADDR_WIDTH = 32,
+    parameter DATA_WIDTH = 64
+) (
     input wire aclk,
 
-    output reg [7:0] m_axi_araddr,
+    output reg [ADDR_WIDTH-1:0] m_axi_araddr,
     output reg m_axi_arvalid,
     input wire m_axi_arready,
 
-    input wire [31:0] m_axi_rdata,
+    input wire [DATA_WIDTH-1:0] m_axi_rdata,
     input wire [1:0] m_axi_rresp,
     input wire m_axi_rvalid,
     output reg m_axi_rready,
 
-    output reg [7:0] m_axi_awaddr,
+    output reg [ADDR_WIDTH-1:0] m_axi_awaddr,
     output reg m_axi_awvalid,
     input wire m_axi_awready,
 
-    output reg [31:0] m_axi_wdata,
-    output reg [3:0] m_axi_wstrb,
+    output reg [DATA_WIDTH-1:0] m_axi_wdata,
+    output reg [(DATA_WIDTH/8)-1:0] m_axi_wstrb,
     output reg m_axi_wvalid,
     input wire m_axi_wready,
 
@@ -46,8 +49,8 @@ module axil_master_bfm (
     end
 
     task read (
-        input [7:0] addr,
-        output [31:0] data,
+        input [ADDR_WIDTH-1:0] addr,
+        output [DATA_WIDTH-1:0] data,
         output [1:0] resp
     );
     begin
@@ -85,8 +88,8 @@ module axil_master_bfm (
     endtask
 
     task write (
-        input [7:0] addr,
-        input [31:0] data,
+        input [ADDR_WIDTH-1:0] addr,
+        input [DATA_WIDTH-1:0] data,
         output [1:0] resp
     );
     begin
@@ -95,6 +98,7 @@ module axil_master_bfm (
         m_axi_awaddr <= addr;
         m_axi_awvalid <= 1;
         m_axi_wdata <= data;
+        m_axi_wstrb <= { (DATA_WIDTH/8){1'b1} };
         m_axi_wvalid <= 1;
         m_axi_bready <= 1;
 

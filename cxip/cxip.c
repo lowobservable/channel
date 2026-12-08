@@ -600,7 +600,7 @@ bool handle_dev_status(struct dev *dev, uint8_t status)
     char fmt_status_buf[CHAN_FMT_STATUS_BUF_SIZE];
 
     if (solicited && dev->count > 0 && (status & CHAN_STATUS_CE)) {
-        ssize_t result = chan_out_complete(&dev->chan->out, dev->cmd, dev->chan->recv_buf, dev->count);
+        ssize_t result = chan_out_complete(&dev->chan->out, dev->addr, dev->cmd, dev->chan->recv_buf, dev->count);
 
         if (result < 0) {
             printf("chan_out_complete error: %zd\n", result);

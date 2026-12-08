@@ -79,7 +79,10 @@ module axi_mm_channel_out_tb;
         .wrap_tester_receiver(wrap)
     );
 
-    axil_master_bfm control_bfm (
+    axil_master_bfm #(
+        .ADDR_WIDTH(16),
+        .DATA_WIDTH(32)
+    ) control_bfm (
         .aclk(clk),
 
         .m_axi_arready(channel.s_axi_arready),
@@ -92,7 +95,10 @@ module axi_mm_channel_out_tb;
         .m_axi_bvalid(channel.s_axi_bvalid)
     );
 
-    axil_slave_bfm storage_bfm (
+    axil_slave_bfm #(
+        .ADDR_WIDTH(32),
+        .DATA_WIDTH(64)
+    ) storage_bfm (
         .aclk(clk),
 
         .s_axi_araddr(channel.m_axi_araddr),
@@ -112,6 +118,7 @@ module axi_mm_channel_out_tb;
     reg cu_mock_short_busy = 0;
     reg cu_mock_request = 0;
     reg [15:0] cu_mock_limit = 0;
+    reg cu_mock_split_ending_sequence = 0;
 
     mock_cu #(
         .ADDRESS(8'h1a)
@@ -122,6 +129,7 @@ module axi_mm_channel_out_tb;
         .mock_short_busy(cu_mock_short_busy),
         .mock_request(cu_mock_request),
         .mock_limit(cu_mock_limit),
+        .mock_split_ending_sequence(cu_mock_split_ending_sequence),
 
         .b_bus_in(bus_in),
         .b_bus_in_parity(bus_in_parity),
@@ -173,8 +181,10 @@ module axi_mm_channel_out_tb;
         $dumpfile("axi_mm_channel_out_tb.vcd");
         $dumpvars(0, axi_mm_channel_out_tb);
 
-        test_read_register;
-        test_write_register;
+        test_read_channel_register;
+        test_read_device_register;
+        test_write_channel_register;
+        test_write_device_register;
         test_enable_disable_channel;
         test_unsolicited_status_device_disabled;
         test_unsolicited_status_device_enabled;
@@ -188,41 +198,74 @@ module axi_mm_channel_out_tb;
         test_read_command_cu_stop;
         test_write_command_channel_stop;
         test_write_command_cu_stop;
+        test_write_command_split_ending_sequence;
         test_command_chaining;
         test_wrap_tester;
 
         $finish;
     end
 
-    task test_read_register;
+    task test_read_channel_register;
         reg [31:0] data;
         reg [1:0] resp;
     begin
-        $display("START: test_read_register");
+        $display("START: test_read_channel_register");
 
         reset;
 
-        control_bfm.read(channel.REG_CHANNEL_1, data, resp);
+        control_bfm.read(16'h0000, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_equal(data, 32'b0, "register should be zero");
 
-        $display("END: test_read_register");
+        $display("END: test_read_channel_register");
     end
     endtask
 
-    task test_write_register;
+    task test_read_device_register;
+        reg [31:0] data;
         reg [1:0] resp;
     begin
-        $display("START: test_write_register");
+        $display("START: test_read_device_register");
 
         reset;
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000000, resp);
+        control_bfm.read(16'h11a0, data, resp);
+
+        `assert_equal(resp, 2'b00, "read should be successful");
+        `assert_equal(data, 32'h1a000000, "register should include device address");
+
+        $display("END: test_read_device_register");
+    end
+    endtask
+
+    task test_write_channel_register;
+        reg [1:0] resp;
+    begin
+        $display("START: test_write_channel_register");
+
+        reset;
+
+        control_bfm.write(16'h0000, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        $display("END: test_write_register");
+        $display("END: test_write_channel_register");
+    end
+    endtask
+
+    task test_write_device_register;
+        reg [1:0] resp;
+    begin
+        $display("START: test_write_device_register");
+
+        reset;
+
+        control_bfm.write(16'h11a0, 32'h00000000, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        $display("END: test_write_device_register");
     end
     endtask
 
@@ -233,7 +276,7 @@ module axi_mm_channel_out_tb;
 
         reset;
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -242,7 +285,7 @@ module axi_mm_channel_out_tb;
 
         repeat(10) @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000000, resp);
+        control_bfm.write(16'h0000, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -250,39 +293,6 @@ module axi_mm_channel_out_tb;
         wait(!channel.a_operational_out);
 
         $display("END: test_enable_disable_channel");
-    end
-    endtask
-
-    task test_wrap_tester;
-        reg [31:0] data;
-        reg [1:0] resp;
-    begin
-        $display("START: test_wrap_tester");
-
-        reset;
-
-        // Enable only the wrap tester, in a practical design the frontend would
-        // also need to be enabled for a wrap test.
-        control_bfm.write(channel.REG_CHANNEL_3, 32'hfffff100, resp);
-
-        `assert_equal(resp, 2'b00, "write should be successful");
-
-        wait(channel.wrap_tester_enable);
-
-        `assert_equal(channel.wrap_tester_driver, 20'hfffff, "wrap tester driver should be HIGH");
-
-        control_bfm.read(channel.REG_CHANNEL_4, data, resp);
-
-        `assert_equal(resp, 2'b00, "read should be successful");
-        `assert_equal(data[31:12], channel.wrap_tester_receiver, "register should match receiver");
-
-        control_bfm.write(channel.REG_CHANNEL_3, 32'h00000000, resp);
-
-        `assert_equal(resp, 2'b00, "write should be successful");
-
-        wait(!channel.wrap_tester_enable);
-
-        $display("END: test_wrap_tester");
     end
     endtask
 
@@ -307,19 +317,21 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000000, resp);
+        control_bfm.write(16'h11a0, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
+
+        #2000;
 
         data = 32'b0;
 
         while (!data[14])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -332,7 +344,7 @@ module axi_mm_channel_out_tb;
         `assert_high(data[14], "status should be stacked");
 
         // Enable the device.
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -340,7 +352,7 @@ module axi_mm_channel_out_tb;
 
         while (!data[15])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -354,11 +366,11 @@ module axi_mm_channel_out_tb;
         `assert_equal(data[23:16], 8'h85, "status should be ATTN + DE + UX");
 
         // Clear the pending status.
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00008000, resp);
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.read(channel.REG_DEVICE_2, data, resp);
+        control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_low(data[15], "not status pending");
@@ -388,11 +400,11 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -400,7 +412,7 @@ module axi_mm_channel_out_tb;
 
         while (!data[15])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -414,11 +426,11 @@ module axi_mm_channel_out_tb;
         `assert_equal(data[23:16], 8'h85, "status should be ATTN + DE + UX");
 
         // Clear the pending status.
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00008000, resp);
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.read(channel.REG_DEVICE_2, data, resp);
+        control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_low(data[15], "not status pending");
@@ -435,24 +447,24 @@ module axi_mm_channel_out_tb;
 
         reset;
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000000, resp);
+        control_bfm.write(16'h11a0, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start NOP.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00000003, resp);
+        control_bfm.write(16'h11a8, 32'h00000003, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -460,7 +472,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -485,24 +497,24 @@ module axi_mm_channel_out_tb;
 
         reset;
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1b000001, resp);
+        control_bfm.write(16'h11b0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start NOP.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00000003, resp);
+        control_bfm.write(16'h11b8, 32'h00000003, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11bc, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11b4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -510,7 +522,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11b4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -548,11 +560,11 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -560,7 +572,7 @@ module axi_mm_channel_out_tb;
 
         while (!data[15])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -574,15 +586,15 @@ module axi_mm_channel_out_tb;
         `assert_equal(data[23:16], 8'h85, "status should be ATTN + DE + UX");
 
         // Start NOP.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00000003, resp);
+        control_bfm.write(16'h11a8, 32'h00000003, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -590,7 +602,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -621,24 +633,24 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start NOP.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00000003, resp);
+        control_bfm.write(16'h11a8, 32'h00000003, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -646,7 +658,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -677,24 +689,24 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start TEST I/O.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00000000, resp);
+        control_bfm.write(16'h11a8, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -702,7 +714,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -733,24 +745,24 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start NOP.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00000003, resp);
+        control_bfm.write(16'h11a8, 32'h00000003, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -758,7 +770,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -776,15 +788,15 @@ module axi_mm_channel_out_tb;
         `assert_high(data[15], "status should be pending");
         `assert_equal(data[23:16], 8'h0c, "status should be CE + DE");
 
-        `assert_low(channel.subchannel_active, "not subchannel active");
-        `assert_low(channel.device_active, "not device active");
+        `assert_low(data[9], "not subchannel active");
+        `assert_low(data[8], "not device active");
 
         // Clear the pending status.
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00008000, resp);
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.read(channel.REG_DEVICE_2, data, resp);
+        control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_low(data[15], "not status pending");
@@ -810,24 +822,24 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start READ with count 6.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00060002, resp);
+        control_bfm.write(16'h11a8, 32'h00060002, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -835,7 +847,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -854,7 +866,7 @@ module axi_mm_channel_out_tb;
 
         while (!data[15])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -867,21 +879,21 @@ module axi_mm_channel_out_tb;
         `assert_high(data[15], "status should be pending");
         `assert_equal(data[23:16], 8'h0c, "status should be CE + DE");
 
-        `assert_low(channel.subchannel_active, "not subchannel active");
-        `assert_low(channel.device_active, "not device active");
+        `assert_low(data[9], "not subchannel active");
+        `assert_low(data[8], "not device active");
 
-        control_bfm.read(channel.REG_DEVICE_3, data, resp);
+        control_bfm.read(16'h11a8, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
 
         `assert_equal(data[31:16], 0, "residual count should be 0");
 
         // Clear the pending status.
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00008000, resp);
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.read(channel.REG_DEVICE_2, data, resp);
+        control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_low(data[15], "not status pending");
@@ -907,24 +919,24 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        // Start READ with count 6.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00100002, resp);
+        // Start READ with count 16.
+        control_bfm.write(16'h11a8, 32'h00100002, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -932,7 +944,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -951,7 +963,7 @@ module axi_mm_channel_out_tb;
 
         while (!data[15])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -964,21 +976,21 @@ module axi_mm_channel_out_tb;
         `assert_high(data[15], "status should be pending");
         `assert_equal(data[23:16], 8'h0c, "status should be CE + DE");
 
-        `assert_low(channel.subchannel_active, "not subchannel active");
-        `assert_low(channel.device_active, "not device active");
+        `assert_low(data[9], "not subchannel active");
+        `assert_low(data[8], "not device active");
 
-        control_bfm.read(channel.REG_DEVICE_3, data, resp);
+        control_bfm.read(16'h11a8, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
 
         `assert_equal(data[31:16], 10, "residual count should be 10");
 
         // Clear the pending status.
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00008000, resp);
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.read(channel.REG_DEVICE_2, data, resp);
+        control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_low(data[15], "not status pending");
@@ -1004,24 +1016,24 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start WRITE with count 6.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00060001, resp);
+        control_bfm.write(16'h11a8, 32'h00060001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -1029,7 +1041,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -1048,7 +1060,7 @@ module axi_mm_channel_out_tb;
 
         while (!data[15])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -1061,21 +1073,21 @@ module axi_mm_channel_out_tb;
         `assert_high(data[15], "status should be pending");
         `assert_equal(data[23:16], 8'h0c, "status should be CE + DE");
 
-        `assert_low(channel.subchannel_active, "not subchannel active");
-        `assert_low(channel.device_active, "not device active");
+        `assert_low(data[9], "not subchannel active");
+        `assert_low(data[8], "not device active");
 
-        control_bfm.read(channel.REG_DEVICE_3, data, resp);
+        control_bfm.read(16'h11a8, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
 
         `assert_equal(data[31:16], 0, "residual count should be 0");
 
         // Clear the pending status.
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00008000, resp);
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.read(channel.REG_DEVICE_2, data, resp);
+        control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_low(data[15], "not status pending");
@@ -1101,24 +1113,24 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h1a000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start WRITE with count 16.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00100001, resp);
+        control_bfm.write(16'h11a8, 32'h00100001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -1126,7 +1138,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -1145,7 +1157,7 @@ module axi_mm_channel_out_tb;
 
         while (!data[15])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -1158,21 +1170,21 @@ module axi_mm_channel_out_tb;
         `assert_high(data[15], "status should be pending");
         `assert_equal(data[23:16], 8'h0c, "status should be CE + DE");
 
-        `assert_low(channel.subchannel_active, "not subchannel active");
-        `assert_low(channel.device_active, "not device active");
+        `assert_low(data[9], "not subchannel active");
+        `assert_low(data[8], "not device active");
 
-        control_bfm.read(channel.REG_DEVICE_3, data, resp);
+        control_bfm.read(16'h11a8, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
 
         `assert_equal(data[31:16], 10, "residual count should be 10");
 
         // Clear the pending status.
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00008000, resp);
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.read(channel.REG_DEVICE_2, data, resp);
+        control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_low(data[15], "not status pending");
@@ -1180,6 +1192,140 @@ module axi_mm_channel_out_tb;
         `assert_low(cu.command_chaining, "not command chaining");
 
         $display("END: test_write_command_cu_stop");
+    end
+    endtask
+
+    task test_write_command_split_ending_sequence;
+        reg [31:0] data;
+        reg [1:0] resp;
+    begin
+        $display("START: test_write_command_split_ending_sequence");
+
+        reset;
+
+        cu_mock_busy <= 0;
+        cu_mock_short_busy <= 0;
+        cu_mock_request <= 0;
+        cu_mock_limit <= 6; // CU can accept 6 bytes
+        cu_mock_split_ending_sequence <= 1;
+
+        @(posedge clk);
+
+        control_bfm.write(16'h0000, 32'h00000001, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.write(16'h11a0, 32'h1a000001, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        // Start WRITE with count 16.
+        control_bfm.write(16'h11a8, 32'h00100001, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        data = 32'b1;
+
+        while (data[0])
+        begin
+            control_bfm.read(16'h11a4, data, resp);
+
+            `assert_equal(resp, 2'b00, "read should be successful");
+
+            if (data[0])
+            begin
+                repeat (100) @(posedge clk);
+            end
+        end
+
+        `assert_low(data[0], "not start pending");
+        `assert_equal(data[7:4], 4'h0, "condition code should be started");
+
+        `assert_equal(cu.command, 8'h01, "command should be WRITE");
+
+        data = 32'b0;
+
+        while (!data[15])
+        begin
+            control_bfm.read(16'h11a4, data, resp);
+
+            `assert_equal(resp, 2'b00, "read should be successful");
+
+            if (!data[15])
+            begin
+                repeat (100) @(posedge clk);
+            end
+        end
+
+        `assert_high(data[15], "status should be pending");
+        `assert_equal(data[23:16], 8'h08, "status should be CE");
+
+        `assert_low(data[9], "not subchannel active");
+        `assert_high(data[8], "device active");
+
+        // This should trigger the device end status to be presented...
+        cu_mock_request <= 1;
+
+        #500;
+
+        data = 32'b0;
+
+        while (!data[14])
+        begin
+            control_bfm.read(16'h11a4, data, resp);
+
+            `assert_equal(resp, 2'b00, "read should be successful");
+
+            if (!data[14])
+            begin
+                repeat (100) @(posedge clk);
+            end
+        end
+
+        `assert_high(data[14], "status should be stacked");
+        `assert_high(data[15], "status should be pending");
+        `assert_equal(data[23:16], 8'h08, "status should be CE");
+
+        `assert_low(data[9], "not subchannel active");
+        `assert_high(data[8], "device active");
+
+        // Clear the pending status.
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.read(16'h11a4, data, resp);
+
+        // Wait for the stacked status to be unstacked and become pending.
+        data = 32'b0;
+
+        while (!data[15])
+        begin
+            control_bfm.read(16'h11a4, data, resp);
+
+            `assert_equal(resp, 2'b00, "read should be successful");
+
+            if (!data[15])
+            begin
+                repeat (100) @(posedge clk);
+            end
+        end
+
+        `assert_high(data[15], "status should be pending");
+        `assert_equal(data[23:16], 8'h04, "status should be DE");
+
+        `assert_low(data[9], "not subchannel active");
+        `assert_low(data[8], "not device active");
+
+        $display("END: test_write_command_split_ending_sequence");
     end
     endtask
 
@@ -1198,24 +1344,24 @@ module axi_mm_channel_out_tb;
 
         @(posedge clk);
 
-        control_bfm.write(channel.REG_CHANNEL_1, 32'h00000001, resp);
+        control_bfm.write(16'h0000, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_1, 32'h1a000001, resp);
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
         // Start READ with count 16 and command chaining.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00100102, resp);
+        control_bfm.write(16'h11a8, 32'h00100102, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -1223,7 +1369,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -1242,7 +1388,7 @@ module axi_mm_channel_out_tb;
 
         while (!data[15])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -1255,21 +1401,21 @@ module axi_mm_channel_out_tb;
         `assert_high(data[15], "status should be pending");
         `assert_equal(data[23:16], 8'h0c, "status should be CE + DE");
 
-        `assert_low(channel.subchannel_active, "not subchannel active");
-        `assert_low(channel.device_active, "not device active");
+        `assert_low(data[9], "not subchannel active");
+        `assert_low(data[8], "not device active");
 
-        control_bfm.read(channel.REG_DEVICE_3, data, resp);
+        control_bfm.read(16'h11a8, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
 
         `assert_equal(data[31:16], 10, "residual count should be 10");
 
         // Clear the pending status.
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00008000, resp);
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.read(channel.REG_DEVICE_2, data, resp);
+        control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
         `assert_low(data[15], "not status pending");
@@ -1277,15 +1423,15 @@ module axi_mm_channel_out_tb;
         `assert_high(cu.command_chaining, "command chaining");
 
         // Start chained NOP.
-        control_bfm.write(channel.REG_DEVICE_3, 32'h00000203, resp);
+        control_bfm.write(16'h11a8, 32'h00000203, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_4, 32'h00000000, resp);
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
-        control_bfm.write(channel.REG_DEVICE_2, 32'h00000001, resp);
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
 
         `assert_equal(resp, 2'b00, "write should be successful");
 
@@ -1293,7 +1439,7 @@ module axi_mm_channel_out_tb;
 
         while (data[0])
         begin
-            control_bfm.read(channel.REG_DEVICE_2, data, resp);
+            control_bfm.read(16'h11a4, data, resp);
 
             `assert_equal(resp, 2'b00, "read should be successful");
 
@@ -1311,6 +1457,39 @@ module axi_mm_channel_out_tb;
         `assert_low(cu.command_chaining, "not command chaining");
 
         $display("END: test_command_chaining");
+    end
+    endtask
+
+    task test_wrap_tester;
+        reg [31:0] data;
+        reg [1:0] resp;
+    begin
+        $display("START: test_wrap_tester");
+
+        reset;
+
+        // Enable only the wrap tester, in a practical design the frontend would
+        // also need to be enabled for a wrap test.
+        control_bfm.write(4'h8, 32'hfffff100, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        wait(channel.wrap_tester_enable);
+
+        `assert_equal(channel.wrap_tester_driver, 20'hfffff, "wrap tester driver should be HIGH");
+
+        control_bfm.read(4'hc, data, resp);
+
+        `assert_equal(resp, 2'b00, "read should be successful");
+        `assert_equal(data[31:12], channel.wrap_tester_receiver, "register should match receiver");
+
+        control_bfm.write(4'h8, 32'h00000000, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        wait(!channel.wrap_tester_enable);
+
+        $display("END: test_wrap_tester");
     end
     endtask
 

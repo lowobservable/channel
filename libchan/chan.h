@@ -61,11 +61,13 @@ int chan_out_test(struct chan_out *out, uint8_t addr, uint8_t *status);
 
 int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flags, void *buf, size_t count);
 
-ssize_t chan_out_complete(struct chan_out *out, uint8_t cmd, void *buf, size_t count);
+ssize_t chan_out_complete(struct chan_out *out, uint8_t addr, uint8_t cmd, void *buf, size_t count);
 
 int chan_out_wrap_test(struct chan_out *out, uint32_t driver, uint32_t *receiver);
 
 void chan_out_debug(struct chan_out *out);
+
+void chan_out_dev_debug(struct chan_out *out, uint8_t addr);
 
 ssize_t chan_exec(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flags, void *buf, size_t count, uint8_t *status);
 

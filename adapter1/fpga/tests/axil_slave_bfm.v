@@ -14,24 +14,27 @@
 
 `default_nettype none
 
-module axil_slave_bfm (
+module axil_slave_bfm #(
+    parameter ADDR_WIDTH = 32,
+    parameter DATA_WIDTH = 64
+) (
     input wire aclk,
 
-    input wire [31:0] s_axi_araddr,
+    input wire [ADDR_WIDTH-1:0] s_axi_araddr,
     input wire s_axi_arvalid,
     output reg s_axi_arready,
 
-    output reg [63:0] s_axi_rdata,
+    output reg [DATA_WIDTH-1:0] s_axi_rdata,
     output reg [1:0] s_axi_rresp,
     output reg s_axi_rvalid,
     input wire s_axi_rready,
 
-    input wire [31:0] s_axi_awaddr,
+    input wire [ADDR_WIDTH-1:0] s_axi_awaddr,
     input wire s_axi_awvalid,
     output reg s_axi_awready,
 
-    input wire [63:0] s_axi_wdata,
-    input wire [7:0] s_axi_wstrb,
+    input wire [DATA_WIDTH-1:0] s_axi_wdata,
+    input wire [(DATA_WIDTH/8)-1:0] s_axi_wstrb,
     input wire s_axi_wvalid,
     output reg s_axi_wready,
 
@@ -42,7 +45,7 @@ module axil_slave_bfm (
     always @(posedge aclk)
     begin
         s_axi_arready <= 1;
-        s_axi_rdata <= 64'hffffffffffffffff;
+        s_axi_rdata <= { DATA_WIDTH{1'b1} };
         s_axi_rresp <= 2'b00;
         s_axi_rvalid <= 1;
 

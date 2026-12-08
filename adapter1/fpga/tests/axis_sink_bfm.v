@@ -14,10 +14,12 @@
 
 `default_nettype none
 
-module axis_sink_bfm (
+module axis_sink_bfm #(
+    parameter DATA_WIDTH = 32
+) (
     input wire aclk,
 
-    input wire [23:0] s_axi_tdata,
+    input wire [DATA_WIDTH-1:0] s_axi_tdata,
     input wire s_axi_tvalid,
     output reg s_axi_tready
 );
@@ -27,7 +29,7 @@ module axis_sink_bfm (
     end
 
     task recv (
-        output [23:0] data
+        output [DATA_WIDTH-1:0] data
     );
     begin
         @(posedge aclk);

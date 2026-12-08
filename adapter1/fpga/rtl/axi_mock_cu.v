@@ -86,6 +86,7 @@ module axi_mock_cu (
     reg mock_short_busy;
     reg mock_request;
     reg [15:0] mock_limit;
+    reg mock_split_ending_sequence;
     wire [7:0] command;
     wire [15:0] count;
     wire command_chained;
@@ -138,6 +139,8 @@ module axi_mock_cu (
 
     always @(posedge aclk)
     begin
+        mock_split_ending_sequence <= 0;
+
         if (s_axi_awvalid && s_axi_awready)
         begin
             awaddr <= s_axi_awaddr;
@@ -211,6 +214,7 @@ module axi_mock_cu (
         .mock_short_busy(mock_short_busy),
         .mock_request(mock_request),
         .mock_limit(mock_limit),
+        .mock_split_ending_sequence(mock_split_ending_sequence),
 
         .command(command),
         .count(count),

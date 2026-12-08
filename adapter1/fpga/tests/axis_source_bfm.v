@@ -14,10 +14,12 @@
 
 `default_nettype none
 
-module axis_source_bfm (
+module axis_source_bfm #(
+    parameter DATA_WIDTH = 32
+) (
     input wire aclk,
 
-    output reg [23:0] m_axi_tdata,
+    output reg [DATA_WIDTH-1:0] m_axi_tdata,
     output reg m_axi_tvalid,
     input wire m_axi_tready
 );
@@ -27,7 +29,7 @@ module axis_source_bfm (
     end
 
     task send (
-        input [23:0] data
+        input [DATA_WIDTH-1:0] data
     );
     begin
         @(posedge aclk);

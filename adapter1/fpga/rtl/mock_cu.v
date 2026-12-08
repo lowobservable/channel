@@ -1,6 +1,8 @@
 `default_nettype none
 
-module mock_cu (
+module mock_cu #(
+    parameter ADDRESS = 8'hff
+) (
     input wire clk,
     input wire reset,
 
@@ -8,6 +10,7 @@ module mock_cu (
     input wire mock_short_busy,
     input wire mock_request, // One-shot, the others aren't just yet...
     input wire [15:0] mock_limit,
+    input wire mock_split_ending_sequence,
 
     output reg [7:0] command,
     output reg [15:0] count,
@@ -54,8 +57,6 @@ module mock_cu (
     output wire a_service_out,
     output wire a_suppress_out
 );
-    parameter ADDRESS = 8'hff;
-
     reg [7:0] bus_in;
     wire bus_in_parity;
     wire [7:0] bus_out;
@@ -209,7 +210,14 @@ module mock_cu (
                         begin
                             selection_y <= 1'b0; // Intercept the selection
 
-                            status <= 8'b10000101; // ATTN + DE + UX: Device ready...
+                            if (mock_split_ending_sequence)
+                            begin
+                                status <= 8'b0000_0100; // DE: 2nd ending sequence
+                            end
+                            else
+                            begin
+                                status <= 8'b1000_0101; // ATTN + DE + UX: Device ready...
+                            end
 
                             state <= 81;
                         end
@@ -507,7 +515,14 @@ module mock_cu (
                     begin
                         if (count == mock_limit)
                         begin
-                            status <= 8'b0000_1100; // CE + DE
+                            if (mock_split_ending_sequence)
+                            begin
+                                status <= 8'b0000_1000; // CE
+                            end
+                            else
+                            begin
+                                status <= 8'b0000_1100; // CE + DE
+                            end
                             state <= 10;
                         end
                         else
@@ -521,7 +536,14 @@ module mock_cu (
                 begin
                     if (!command_out)
                     begin
-                        status <= 8'b0000_1100; // CE + DE
+                        if (mock_split_ending_sequence)
+                        begin
+                            status <= 8'b0000_1000; // CE
+                        end
+                        else
+                        begin
+                            status <= 8'b0000_1100; // CE + DE
+                        end
                         state <= 10;
                     end
                 end
