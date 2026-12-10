@@ -1,0 +1,25 @@
+/dts-v1/;
+/plugin/;
+
+&{/} {
+    chan_out {
+        compatible = "simple-pm-bus", "simple-bus";
+        #address-cells = <0x01>;
+        #size-cells = <0x01>;
+        interrupt-parent = <&intc>;
+        ranges;
+
+        control@40000000 {
+            compatible = "generic-uio";
+            reg = <0x40000000 0x2000>;
+            clocks = <&clkc 0x0f>; // FCLK_CLK0
+            clock-names = "aclk";
+        };
+
+        dma {
+            compatible = "ikwzm,u-dma-buf";
+            device-name = "udmabuf0";
+            size = <0x100000>; // 1 MiB
+        };
+    };
+};

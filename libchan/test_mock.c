@@ -1,5 +1,3 @@
-// insmod u-dma-buf.ko udmabuf0=1024
-
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -44,7 +42,7 @@ int main(void)
 
     struct chan_out out;
 
-    int result = chan_out_open(&out, mem_fd, "udmabuf0", false);
+    int result = chan_out_open(&out, false);
 
     if (result == -1) {
         perror("chan_out_open");

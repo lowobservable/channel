@@ -4,8 +4,11 @@
 #include <stddef.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <libgen.h>
+#include <glob.h>
 
-#include <real.h>
 #include <udmabuf.h>
 
 #include "chan.h"
@@ -18,29 +21,54 @@
 #define CHAN_OUT_IS_SEND_CMD(C) ((C) & 0x01)
 #define CHAN_OUT_IS_RECV_CMD(C) (!((C) & 0x01))
 
-int chan_out_open(struct chan_out *out, int mem_fd, char *udmabuf_path, bool ignore_state)
+static bool find_component_dev(char *name, char *dev_pattern, char *dev_name);
+
+int chan_out_open(struct chan_out *out, bool ignore_state)
 {
     if (out == NULL) {
         return CHAN_ERR_ARGS;
     }
 
-    out->base_addr = 0x40000000;
+    // This is the devicetree node that contains the UIO and u-dma-buf nodes.
+    char *name = "chan_out";
 
-    if ((out->base = real_map(out->base_addr, REGS_SIZE, mem_fd)) == NULL) {
-        return -1;
+    char uio_name[50];
+    char uio_path[100];
+    char udmabuf_name[50];
+
+    if (!find_component_dev(name, "*.control/uio/*", uio_name)) {
+        return CHAN_ERR_UIO;
+    }
+
+    snprintf(uio_path, 100, "/dev/%s", uio_name);
+
+    if (!find_component_dev(name, "*:dma/u-dma-buf/*", udmabuf_name)) {
+        return CHAN_ERR_UDMABUF;
+    }
+
+    if ((out->uio_fd = open(uio_path, O_RDWR)) < 0) {
+        return CHAN_ERR_UIO;
+    }
+
+    if ((out->base = mmap(NULL, REGS_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, out->uio_fd, 0)) == MAP_FAILED) {
+        close(out->uio_fd);
+
+        return CHAN_ERR_UIO;
     }
 
     out->regs = out->base;
 
-    if (udmabuf_open(&out->udmabuf, udmabuf_path) < 0) {
-        real_unmap(out->base, REGS_SIZE);
+    if (udmabuf_open(&out->udmabuf, udmabuf_name) < 0) {
+        munmap(out->base, REGS_SIZE);
+        close(out->uio_fd);
 
-        return -1;
+        return CHAN_ERR_UDMABUF;
     }
 
     if (chan_out_is_enabled(out) && !ignore_state) {
         udmabuf_close(&out->udmabuf);
-        real_unmap(out->base, REGS_SIZE);
+        munmap(out->base, REGS_SIZE);
+        close(out->uio_fd);
 
         return CHAN_ERR_CHANNEL_STATE;
     }
@@ -62,12 +90,20 @@ int chan_out_close(struct chan_out *out, bool reset)
     int result = 0;
 
     if (udmabuf_close(&out->udmabuf) < 0) {
-        result = -1;
+        result = CHAN_ERR_UDMABUF;
     }
 
-    if (real_unmap(out->base, REGS_SIZE) < 0) {
-        result = -1;
+    if (munmap(out->base, REGS_SIZE) < 0) {
+        result = CHAN_ERR_UIO;
     }
+
+    if (close(out->uio_fd) < 0) {
+        result = CHAN_ERR_UIO;
+    }
+
+    out->uio_fd = -1;
+    out->base = NULL;
+    out->regs = NULL;
 
     return result;
 }
@@ -341,4 +377,30 @@ void chan_out_dev_debug(struct chan_out *out, uint8_t addr)
 
         printf("\n");
     }
+}
+
+static bool find_component_dev(char *name, char *dev_pattern, char *dev_name)
+{
+    dev_name[0] = '\0';
+
+    char pattern[200];
+
+    snprintf(pattern, 200, "/sys/devices/platform/%s/%s", name, dev_pattern);
+
+    glob_t results;
+
+    if (glob(pattern, 0, NULL, &results) != 0) {
+        return false;
+    }
+
+    if (results.gl_pathc != 1) {
+        globfree(&results);
+        return false;
+    }
+
+    strncpy(dev_name, basename(results.gl_pathv[0]), 50);
+
+    globfree(&results);
+
+    return true;
 }

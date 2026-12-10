@@ -39,15 +39,17 @@
 #define CHAN_ERR_EXEC_STATUS    -11     // Unexpected status
 #define CHAN_ERR_EXEC_COUNT     -12     // Unexpected count
 #define CHAN_ERR_EXEC_DATA      -13     // Unexpected data
+#define CHAN_ERR_UIO            -14
+#define CHAN_ERR_UDMABUF        -15
 
 struct chan_out {
-    uintptr_t base_addr;
+    int uio_fd;
     void *base;
     volatile uint32_t *regs;
     struct udmabuf udmabuf;
 };
 
-int chan_out_open(struct chan_out *out, int mem_fd, char *udmabuf_path, bool ignore_state);
+int chan_out_open(struct chan_out *out, bool ignore_state);
 
 int chan_out_close(struct chan_out *out, bool reset);
 

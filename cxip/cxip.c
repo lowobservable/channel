@@ -1,5 +1,3 @@
-// insmod u-dma-buf.ko udmabuf0=16000
-
 #define _GNU_SOURCE // for accept4
 
 #include <stdio.h>
@@ -161,7 +159,7 @@ int main(int argc, char **argv)
 
     struct chan chan;
 
-    int result = chan_out_open(&chan.out, mem_fd, "udmabuf0", false);
+    int result = chan_out_open(&chan.out, false);
 
     if (result == -1) {
         perror("chan_open");

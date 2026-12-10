@@ -11,7 +11,7 @@ struct udmabuf {
     size_t size;
 };
 
-int udmabuf_open(struct udmabuf *udmabuf, char *path);
+int udmabuf_open(struct udmabuf *udmabuf, char *name);
 
 int udmabuf_close(struct udmabuf *udmabuf);
 
