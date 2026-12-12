@@ -23,6 +23,13 @@
 
 #define CLIENTS_MAX 1
 
+#define EVENT_SOURCE_LISTEN_SOCK 1
+#define EVENT_SOURCE_CLIENT_SOCK 2
+
+#define EVENT_DATA(S, I) (((I) << 8) | (S))
+#define EVENT_SOURCE(D) ((D) & 0x000000ff)
+#define EVENT_ID(D) (((D) & 0xffffff00) >> 8)
+
 struct chan {
     struct chan_out out;
     uint8_t *recv_buf; // Client message buffer is used when sending data to the device
@@ -41,6 +48,7 @@ struct dev {
 #define MSG_BUF_SIZE(D) (MAX((D) + 32, 1024))
 
 struct client {
+    int id;
     char name[16]; // Client IP address for now
     int sock;
     uint8_t *msg_buf;
@@ -65,7 +73,7 @@ static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len
 static bool handle_dev_status(struct dev *dev, uint8_t status);
 
 static struct dev *find_dev(struct state *state, int num);
-static struct client *find_client(struct state *state, int sock);
+static struct client *find_client(struct state *state, int id);
 static bool close_client(struct client *client, struct state *state);
 
 static bool parse_dev_num(char *str, uint16_t *num);
@@ -217,7 +225,7 @@ int main(int argc, char **argv)
     return (success ? EXIT_SUCCESS : EXIT_FAILURE);
 }
 
-void usage(char *cmd)
+static void usage(char *cmd)
 {
     printf("Usage: %s [-lm] nnnn[:aa]\n", cmd);
 }
@@ -231,7 +239,7 @@ static void signal_handler(int signum)
     }
 }
 
-bool serve(int listen_sock, struct chan *chan, struct dev *dev)
+static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
 {
     int epfd;
 
@@ -243,7 +251,7 @@ bool serve(int listen_sock, struct chan *chan, struct dev *dev)
     struct epoll_event ev;
 
     ev.events = EPOLLIN;
-    ev.data.fd = listen_sock;
+    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_LISTEN_SOCK, 0);
 
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, listen_sock, &ev) < 0) {
         perror("epoll_ctl");
@@ -258,7 +266,9 @@ bool serve(int listen_sock, struct chan *chan, struct dev *dev)
     for (size_t index = 0; index < CLIENTS_MAX; index++) {
         struct client *client = &state.clients[index];
 
+        client->id = index;
         client->sock = -1;
+
         client->msg_buf_size = MSG_BUF_SIZE(chan->out.udmabuf.size);
 
         if ((client->msg_buf = malloc(client->msg_buf_size)) == NULL) {
@@ -279,7 +289,7 @@ bool serve(int listen_sock, struct chan *chan, struct dev *dev)
         int count = epoll_wait(epfd, &event, 1, 100); // 100 ms
 
         if (count > 0) {
-            if (event.data.fd == listen_sock) {
+            if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_LISTEN_SOCK) {
                 int sock;
 
                 if ((sock = accept4(listen_sock, NULL, NULL, SOCK_NONBLOCK)) < 0) {
@@ -301,7 +311,7 @@ bool serve(int listen_sock, struct chan *chan, struct dev *dev)
                 }
 
                 ev.events = EPOLLIN | EPOLLET | EPOLLRDHUP | EPOLLHUP;
-                ev.data.fd = client->sock;
+                ev.data.u32 = EVENT_DATA(EVENT_SOURCE_CLIENT_SOCK, client->id);
 
                 if (epoll_ctl(epfd, EPOLL_CTL_ADD, client->sock, &ev) < 0) {
                     perror("epoll_ctl");
@@ -309,58 +319,26 @@ bool serve(int listen_sock, struct chan *chan, struct dev *dev)
                 }
 
                 printf("Client %s connected\n", client->name);
-            } else if (event.events & EPOLLIN) {
-                struct client *client = find_client(&state, event.data.fd);
+            } else if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_CLIENT_SOCK) {
+                struct client *client = find_client(&state, EVENT_ID(event.data.u32));
 
                 assert(client != NULL);
 
-                if (!handle_client_data(client, &state)) {
+                if (event.events & EPOLLIN) {
+                    if (!handle_client_data(client, &state)) {
+                        if (!close_client(client, &state)) {
+                            return false;
+                        }
+                    }
+                }
+
+                if (event.events & (EPOLLRDHUP | EPOLLHUP)) {
+                    printf("Client %s disconnected\n", client->name);
+
                     if (!close_client(client, &state)) {
                         return false;
                     }
                 }
-            }
-
-            if (event.events & (EPOLLRDHUP | EPOLLHUP)) {
-                struct client *client = find_client(&state, event.data.fd);
-
-                assert(client != NULL);
-
-                printf("Client %s disconnected\n", client->name);
-
-                if (!close_client(client, &state)) {
-                    return false;
-                }
-            }
-        }
-
-        // TODO: It might be more efficient to only do this if there is socket
-        // activity, although we'd need to burn down all the messages.
-        for (size_t index = 0; index < CLIENTS_MAX; index++) {
-            struct client *client = &state.clients[index];
-
-            if (client->sock == -1) {
-                continue;
-            }
-
-            uint8_t *msg;
-
-            ssize_t msg_len = cxip_decode_msg(client->msg_buf, client->msg_buf_len, &msg);
-
-            if (msg_len < 0) {
-                printf("ERROR: Invalid message\n");
-
-                if (!close_client(client, &state)) {
-                    return false;
-                }
-            }
-
-            if (msg_len > 0) {
-                if (!handle_msg(client, msg, msg_len, &state)) {
-                    return false;
-                }
-
-                discard_msg(client, msg_len);
             }
         }
 
@@ -393,7 +371,7 @@ bool serve(int listen_sock, struct chan *chan, struct dev *dev)
     return true;
 }
 
-bool handle_connect(int sock, struct client **client, struct state *state)
+static bool handle_connect(int sock, struct client **client, struct state *state)
 {
     *client = NULL;
 
@@ -418,14 +396,6 @@ bool handle_connect(int sock, struct client **client, struct state *state)
     }
 
     free_client->sock = sock;
-
-    free_client->msg_buf_size = MSG_BUF_SIZE(state->chan->out.udmabuf.size);
-
-    if ((free_client->msg_buf = malloc(free_client->msg_buf_size)) == NULL) {
-        perror("malloc");
-        return false;
-    }
-
     free_client->msg_buf_len = 0;
 
     *client = free_client;
@@ -433,7 +403,7 @@ bool handle_connect(int sock, struct client **client, struct state *state)
     return true;
 }
 
-bool handle_client_data(struct client *client, struct state *state)
+static bool handle_client_data(struct client *client, struct state *state)
 {
     size_t remaining = client->msg_buf_size - client->msg_buf_len;
 
@@ -454,10 +424,32 @@ bool handle_client_data(struct client *client, struct state *state)
         remaining -= result;
     }
 
+    while (true) {
+        uint8_t *msg;
+
+        ssize_t msg_len = cxip_decode_msg(client->msg_buf, client->msg_buf_len, &msg);
+
+        if (msg_len < 0) {
+            printf("ERROR: Invalid message\n");
+
+            return close_client(client, state);
+        }
+
+        if (msg_len == 0) {
+            break;
+        }
+
+        if (!handle_msg(client, msg, msg_len, state)) {
+            return false;
+        }
+
+        discard_msg(client, msg_len);
+    }
+
     return true;
 }
 
-void discard_msg(struct client *client, size_t msg_len)
+static void discard_msg(struct client *client, size_t msg_len)
 {
     client->msg_buf_len -= 3 + msg_len;
 
@@ -466,7 +458,7 @@ void discard_msg(struct client *client, size_t msg_len)
     }
 }
 
-bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, struct state *state)
+static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, struct state *state)
 {
     uint16_t dev_num;
 
@@ -520,7 +512,7 @@ bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, struct stat
     return true;
 }
 
-bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len, struct state *state)
+static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len, struct state *state)
 {
     uint16_t dev_num;
     uint8_t cmd;
@@ -587,7 +579,7 @@ bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len, struc
     return true;
 }
 
-bool handle_dev_status(struct dev *dev, uint8_t status)
+static bool handle_dev_status(struct dev *dev, uint8_t status)
 {
     assert(dev->client != NULL);
 
@@ -631,7 +623,7 @@ bool handle_dev_status(struct dev *dev, uint8_t status)
     return cxip_send_status(sock, dev->num, status, solicited);
 }
 
-struct dev *find_dev(struct state *state, int num)
+static struct dev *find_dev(struct state *state, int num)
 {
     if (state->dev != NULL && state->dev->num == num) {
         return state->dev;
@@ -640,20 +632,27 @@ struct dev *find_dev(struct state *state, int num)
     return NULL;
 }
 
-struct client *find_client(struct state *state, int sock)
+static struct client *find_client(struct state *state, int id)
 {
-    for (size_t index = 0; index < CLIENTS_MAX; index++) {
-        struct client *client = &state->clients[index];
+    // Find the first free slot.
+    if (id == -1) {
+        for (size_t index = 0; index < CLIENTS_MAX; index++) {
+            struct client *client = &state->clients[index];
 
-        if (client->sock == sock) {
-            return client;
+            if (client->sock == -1) {
+                return client;
+            }
         }
+
+        return NULL;
     }
 
-    return NULL;
+    assert(id >= 0 && id < CLIENTS_MAX);
+
+    return &state->clients[id];
 }
 
-bool close_client(struct client *client, struct state *state)
+static bool close_client(struct client *client, struct state *state)
 {
     if (state->dev != NULL && state->dev->client == client) {
         struct dev *dev = state->dev;
@@ -669,16 +668,10 @@ bool close_client(struct client *client, struct state *state)
         client->sock = -1;
     }
 
-    if (client->msg_buf != NULL) {
-        free(client->msg_buf);
-
-        client->msg_buf = NULL;
-    }
-
     return true;
 }
 
-bool parse_dev_num(char *str, uint16_t *num)
+static bool parse_dev_num(char *str, uint16_t *num)
 {
     if (str == NULL) {
         return false;
@@ -715,7 +708,7 @@ bool parse_dev_num(char *str, uint16_t *num)
     return true;
 }
 
-bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr)
+static bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr)
 {
     if (config == NULL) {
         return false;
