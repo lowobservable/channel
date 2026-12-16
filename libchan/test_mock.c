@@ -27,6 +27,7 @@ static bool test_exec_immediate_command(struct chan_out *out, struct mock_cu *mo
 static bool test_exec_read_command(char *case_name, struct chan_out *out, uint16_t count, struct mock_cu *mock_cu, uint16_t mock_cu_limit, uint16_t expected_count);
 static bool test_exec_write_command(char *case_name, struct chan_out *out, uint16_t count, struct mock_cu *mock_cu, uint16_t mock_cu_limit, uint16_t expected_count);
 static bool test_command_chaining(struct chan_out *out, struct mock_cu *mock_cu);
+static bool test_interrupt(struct chan_out *out, struct mock_cu *mock_cu);
 
 static void buf_arrange(uint8_t *buf, size_t count);
 static bool buf_assert(uint8_t *buf, size_t count);
@@ -75,9 +76,11 @@ int main(void)
     test_exec_write_command("cu_stop", &out, 16, &mock_cu, 6, 6);
     test_exec_read_command("big", &out, 512, &mock_cu, 512, 512);
     test_command_chaining(&out, &mock_cu);
+    test_interrupt(&out, &mock_cu);
 
     mock_cu_close(&mock_cu);
 
+    chan_out_dev_config(&out, 0xff, false);
     chan_out_close(&out, true);
 
     close(mem_fd);
@@ -491,6 +494,47 @@ static bool test_command_chaining(struct chan_out *out, struct mock_cu *mock_cu)
 
     if (!mock_cu_assert(mock_cu, CHAN_CMD_NOP, 0, true, false)) {
         printf("FAIL: mock CU assertions failed\n");
+        return false;
+    }
+
+    printf("PASS\n");
+
+    return true;
+}
+
+static bool test_interrupt(struct chan_out *out, struct mock_cu *mock_cu)
+{
+    printf("TEST: test_interrupt\n");
+
+    mock_cu_arrange(mock_cu, false, false, false, 0);
+
+    chan_out_config(out, true, false);
+    chan_out_dev_config(out, 0xff, true);
+
+    int chan_result = chan_out_start(out, 0xff, CHAN_CMD_NOP, 0, NULL, 0);
+
+    if (chan_result != 0) {
+        printf("FAIL: expected 0 start result: %d\n", chan_result);
+        return false;
+    }
+
+    printf("Waiting for interrupt...\n");
+
+    chan_result = chan_out_interrupt_wait(out);
+
+    if (chan_result != 0) {
+        printf("FAIL: chan_out_interrupt_wait error: %d\n", chan_result);
+        return false;
+    }
+
+    printf("Interrupted!\n");
+
+    uint8_t pending_status = 0;
+
+    chan_result = chan_out_test(out, 0xff, &pending_status);
+
+    if (chan_result != 1) {
+        printf("FAIL: expected status pending: %d\n", chan_result);
         return false;
     }
 

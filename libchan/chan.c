@@ -26,6 +26,12 @@ ssize_t chan_exec(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flags
     bool done = false;
 
     do {
+        result = chan_out_interrupt_wait(out);
+
+        if (result < 0) {
+            return result;
+        }
+
         uint8_t pending_status;
 
         result = chan_out_test(out, addr, &pending_status);
@@ -35,7 +41,7 @@ ssize_t chan_exec(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flags
         }
 
         if (result == 0) {
-            usleep(50000); // 50ms
+            printf("WARN: Spurious interrupt, no status pending\n");
             continue;
         }
 

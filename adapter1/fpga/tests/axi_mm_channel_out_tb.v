@@ -200,6 +200,7 @@ module axi_mm_channel_out_tb;
         test_write_command_cu_stop;
         test_write_command_split_ending_sequence;
         test_command_chaining;
+        test_interrupt;
         test_wrap_tester;
 
         $finish;
@@ -1325,6 +1326,16 @@ module axi_mm_channel_out_tb;
         `assert_low(data[9], "not subchannel active");
         `assert_low(data[8], "not device active");
 
+        // Clear the pending status.
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.read(16'h11a4, data, resp);
+
+        `assert_equal(resp, 2'b00, "read should be successful");
+        `assert_low(data[15], "not status pending");
+
         $display("END: test_write_command_split_ending_sequence");
     end
     endtask
@@ -1457,6 +1468,83 @@ module axi_mm_channel_out_tb;
         `assert_low(cu.command_chaining, "not command chaining");
 
         $display("END: test_command_chaining");
+    end
+    endtask
+
+    task test_interrupt;
+        reg [31:0] data;
+        reg [1:0] resp;
+    begin
+        $display("START: test_interrupt");
+
+        reset;
+
+        cu_mock_busy <= 0;
+        cu_mock_short_busy <= 0;
+        cu_mock_request <= 0;
+
+        @(posedge clk);
+
+        `assert_low(channel.irq, "interrupt should be deasserted");
+
+        control_bfm.write(16'h0000, 32'h00000001, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.write(16'h11a0, 32'h00000001, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        // Start NOP.
+        control_bfm.write(16'h11a8, 32'h00000003, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.write(16'h11ac, 32'h00000000, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.write(16'h11a4, 32'h00000001, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        data = 32'b1;
+
+        while (data[0])
+        begin
+            control_bfm.read(16'h11a4, data, resp);
+
+            `assert_equal(resp, 2'b00, "read should be successful");
+
+            if (data[0])
+            begin
+                repeat (100) @(posedge clk);
+            end
+        end
+
+        `assert_low(data[0], "not start pending");
+        `assert_equal(data[7:4], 4'h0, "condition code should be started");
+
+        wait(channel.irq);
+
+        control_bfm.read(16'h11a4, data, resp);
+
+        `assert_equal(resp, 2'b00, "read should be successful");
+        `assert_high(data[15], "status should be pending");
+
+        // Clear the pending status.
+        control_bfm.write(16'h11a4, 32'h00008000, resp);
+
+        `assert_equal(resp, 2'b00, "write should be successful");
+
+        control_bfm.read(16'h11a4, data, resp);
+
+        `assert_equal(resp, 2'b00, "read should be successful");
+        `assert_low(data[15], "not status pending");
+
+        `assert_low(channel.irq, "interrupt should be deasserted");
+
+        $display("END: test_interrupt");
     end
     endtask
 

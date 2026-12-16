@@ -23,8 +23,9 @@
 
 #define CLIENTS_MAX 1
 
-#define EVENT_SOURCE_LISTEN_SOCK 1
-#define EVENT_SOURCE_CLIENT_SOCK 2
+#define EVENT_SOURCE_SERVER 1
+#define EVENT_SOURCE_CLIENT 2
+#define EVENT_SOURCE_CHANNEL 3
 
 #define EVENT_DATA(S, I) (((I) << 8) | (S))
 #define EVENT_SOURCE(D) ((D) & 0x000000ff)
@@ -250,10 +251,20 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
 
     struct epoll_event ev;
 
+    // Add the server socket.
     ev.events = EPOLLIN;
-    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_LISTEN_SOCK, 0);
+    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_SERVER, 0);
 
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, listen_sock, &ev) < 0) {
+        perror("epoll_ctl");
+        return false;
+    }
+
+    // Add the channel UIO.
+    ev.events = EPOLLIN;
+    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_CHANNEL, 0);
+
+    if (epoll_ctl(epfd, EPOLL_CTL_ADD, chan->out.uio_fd, &ev) < 0) {
         perror("epoll_ctl");
         return false;
     }
@@ -286,76 +297,86 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
     while (!stop) {
         struct epoll_event event;
 
-        int count = epoll_wait(epfd, &event, 1, 100); // 100 ms
+        int count = epoll_wait(epfd, &event, 1, 250); // 250 ms
 
-        if (count > 0) {
-            if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_LISTEN_SOCK) {
-                int sock;
+        if (count == 0) {
+            continue;
+        }
 
-                if ((sock = accept4(listen_sock, NULL, NULL, SOCK_NONBLOCK)) < 0) {
-                    perror("accept4");
-                    return false;
-                }
+        if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_SERVER) {
+            int sock;
 
-                struct client *client;
+            if ((sock = accept4(listen_sock, NULL, NULL, SOCK_NONBLOCK)) < 0) {
+                perror("accept4");
+                return false;
+            }
 
-                if (!handle_connect(sock, &client, &state)) {
-                    return false;
-                }
+            struct client *client;
 
-                if (client == NULL) {
-                    printf("Connection rejected, client connection limit reached\n");
+            if (!handle_connect(sock, &client, &state)) {
+                return false;
+            }
 
-                    close(sock);
-                    continue;
-                }
+            if (client == NULL) {
+                printf("Connection rejected, client connection limit reached\n");
 
-                ev.events = EPOLLIN | EPOLLET | EPOLLRDHUP | EPOLLHUP;
-                ev.data.u32 = EVENT_DATA(EVENT_SOURCE_CLIENT_SOCK, client->id);
+                close(sock);
+                continue;
+            }
 
-                if (epoll_ctl(epfd, EPOLL_CTL_ADD, client->sock, &ev) < 0) {
-                    perror("epoll_ctl");
-                    return false;
-                }
+            ev.events = EPOLLIN | EPOLLET | EPOLLRDHUP | EPOLLHUP;
+            ev.data.u32 = EVENT_DATA(EVENT_SOURCE_CLIENT, client->id);
 
-                printf("Client %s connected\n", client->name);
-            } else if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_CLIENT_SOCK) {
-                struct client *client = find_client(&state, EVENT_ID(event.data.u32));
+            if (epoll_ctl(epfd, EPOLL_CTL_ADD, client->sock, &ev) < 0) {
+                perror("epoll_ctl");
+                return false;
+            }
 
-                assert(client != NULL);
+            printf("Client %s connected\n", client->name);
+        } else if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_CLIENT) {
+            struct client *client = find_client(&state, EVENT_ID(event.data.u32));
 
-                if (event.events & EPOLLIN) {
-                    if (!handle_client_data(client, &state)) {
-                        if (!close_client(client, &state)) {
-                            return false;
-                        }
-                    }
-                }
+            assert(client != NULL);
 
-                if (event.events & (EPOLLRDHUP | EPOLLHUP)) {
-                    printf("Client %s disconnected\n", client->name);
-
+            if (event.events & EPOLLIN) {
+                if (!handle_client_data(client, &state)) {
                     if (!close_client(client, &state)) {
                         return false;
                     }
                 }
             }
-        }
 
-        if (state.dev->client != NULL) {
+            if (event.events & (EPOLLRDHUP | EPOLLHUP)) {
+                printf("Client %s disconnected\n", client->name);
+
+                if (!close_client(client, &state)) {
+                    return false;
+                }
+            }
+        } else if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_CHANNEL) {
+            // This should not block as we are only here if we've been
+            // interrupted.
+            if (chan_out_interrupt_wait(&chan->out) != 0) {
+                printf("chan_out_interrupt_wait error\n");
+                return false;
+            }
+
             uint8_t status;
 
-            int test_result = chan_out_test(&state.dev->chan->out, state.dev->addr, &status);
+            int test_result = chan_out_test(&dev->chan->out, dev->addr, &status);
 
             if (test_result < 0) {
                 printf("chan_out_test error: %d\n", test_result);
                 return false;
             }
 
-            if (test_result) {
-                if (!handle_dev_status(state.dev, status)) {
-                    return false;
-                }
+            if (test_result == 0) {
+                printf("WARN: Spurious interrupt, no status pending\n");
+                continue;
+            }
+
+            if (!handle_dev_status(dev, status)) {
+                return false;
             }
         }
     }
@@ -581,7 +602,10 @@ static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len
 
 static bool handle_dev_status(struct dev *dev, uint8_t status)
 {
-    assert(dev->client != NULL);
+    if (dev->client == NULL) {
+        printf("WARN: Status not expected for inactive device\n");
+        return true;
+    }
 
     int sock = dev->client->sock;
 

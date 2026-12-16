@@ -1,6 +1,8 @@
 /dts-v1/;
 /plugin/;
 
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
 &{/} {
     chan_out {
         compatible = "simple-pm-bus", "simple-bus";
@@ -14,6 +16,7 @@
             reg = <0x40000000 0x2000>;
             clocks = <&clkc 0x0f>; // FCLK_CLK0
             clock-names = "aclk";
+            interrupts = <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>; // IRQ_F2P[0] / GIC ID 61
         };
 
         dma {

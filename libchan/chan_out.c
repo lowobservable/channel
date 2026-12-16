@@ -21,6 +21,7 @@
 #define CHAN_OUT_IS_SEND_CMD(C) ((C) & 0x01)
 #define CHAN_OUT_IS_RECV_CMD(C) (!((C) & 0x01))
 
+static bool interrupt_config(struct chan_out *out, bool enable);
 static bool find_component_dev(char *name, char *dev_pattern, char *dev_name);
 
 int chan_out_open(struct chan_out *out, bool ignore_state)
@@ -57,6 +58,7 @@ int chan_out_open(struct chan_out *out, bool ignore_state)
     }
 
     out->regs = out->base;
+    out->interrupt_count = 0;
 
     if (udmabuf_open(&out->udmabuf, udmabuf_name) < 0) {
         munmap(out->base, REGS_SIZE);
@@ -82,12 +84,16 @@ int chan_out_close(struct chan_out *out, bool reset)
         return CHAN_ERR_ARGS;
     }
 
+    int result = 0;
+
     if (reset) {
         out->regs[REG_CHANNEL(0)] = 0x00000000;
         out->regs[REG_CHANNEL(2)] = 0x00000000;
-    }
 
-    int result = 0;
+        if (!interrupt_config(out, false)) {
+            result = CHAN_ERR_UIO;
+        }
+    }
 
     if (udmabuf_close(&out->udmabuf) < 0) {
         result = CHAN_ERR_UDMABUF;
@@ -123,6 +129,10 @@ int chan_out_config(struct chan_out *out, bool enable, bool frontend_enable)
         return CHAN_ERR_ARGS;
     }
 
+    if (!interrupt_config(out, enable)) {
+        return CHAN_ERR_UIO;
+    }
+
     out->regs[REG_CHANNEL(0)] = enable;
     out->regs[REG_CHANNEL(2)] = frontend_enable;
 
@@ -140,6 +150,27 @@ int chan_out_dev_config(struct chan_out *out, uint8_t addr, bool enable)
     return 0;
 }
 
+int chan_out_interrupt_wait(struct chan_out *out)
+{
+    if (out == NULL) {
+        return CHAN_ERR_ARGS;
+    }
+
+    uint32_t interrupt_count;
+
+    if (read(out->uio_fd, &interrupt_count, sizeof(uint32_t)) != 4) {
+        return CHAN_ERR_UIO;
+    }
+
+    if (out->interrupt_count != 0 && interrupt_count != out->interrupt_count + 1) {
+        printf("WARN: Missed interrupts\n");
+    }
+
+    out->interrupt_count = interrupt_count;
+
+    return 0;
+}
+
 int chan_out_test(struct chan_out *out, uint8_t addr, uint8_t *status)
 {
     if (out == NULL) {
@@ -150,16 +181,21 @@ int chan_out_test(struct chan_out *out, uint8_t addr, uint8_t *status)
 
     bool pending = (reg & 0x00008000);
 
-    if (!pending) {
-        return 0;
-    }
-
     // Clear pending status, this must only be done if the read above resulted
     // in pending status to avoid missing pending status.
-    out->regs[REG_DEVICE(addr, 1)] = 0x00008000;
+    if (pending) {
+        if (status != NULL) {
+            *status = (reg & 0x00ff0000) >> 16;
+        }
 
-    if (status != NULL) {
-        *status = (reg & 0x00ff0000) >> 16;
+        out->regs[REG_DEVICE(addr, 1)] = 0x00008000;
+    }
+
+    // Reenable the interrupt, irrespective of whether status was pending, as
+    // it will be disabled automatically by the UIO driver. We also do this
+    // irrespective of whether the interrupt was used for blocking or not.
+    if (!interrupt_config(out, true)) {
+        return CHAN_ERR_UIO;
     }
 
     return pending;
@@ -377,6 +413,17 @@ void chan_out_dev_debug(struct chan_out *out, uint8_t addr)
 
         printf("\n");
     }
+}
+
+static bool interrupt_config(struct chan_out *out, bool enable)
+{
+    uint32_t value = (enable ? 1 : 0);
+
+    if (write(out->uio_fd, &value, sizeof(uint32_t)) != 4) {
+        return false;
+    }
+
+    return true;
 }
 
 static bool find_component_dev(char *name, char *dev_pattern, char *dev_name)

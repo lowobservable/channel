@@ -46,6 +46,7 @@ struct chan_out {
     int uio_fd;
     void *base;
     volatile uint32_t *regs;
+    uint32_t interrupt_count;
     struct udmabuf udmabuf;
 };
 
@@ -58,6 +59,8 @@ bool chan_out_is_enabled(struct chan_out *out);
 int chan_out_config(struct chan_out *out, bool enable, bool frontend_enable);
 
 int chan_out_dev_config(struct chan_out *out, uint8_t addr, bool enable);
+
+int chan_out_interrupt_wait(struct chan_out *out);
 
 int chan_out_test(struct chan_out *out, uint8_t addr, uint8_t *status);
 

@@ -20,6 +20,8 @@ module axi_mm_channel_out #(
     input wire aclk,
     input wire aresetn,
 
+    output reg irq,
+
     // AXI4-Lite control interface...
     input wire [15:0] s_axi_araddr,
     input wire s_axi_arvalid,
@@ -117,6 +119,16 @@ module axi_mm_channel_out #(
     // - clear_channel_pending - clears status pending, set by control
     reg clear_start_pending;
     reg clear_status_pending;
+
+    always @(posedge aclk)
+    begin
+        irq <= |status_pending;
+
+        if (!aresetn)
+        begin
+            irq <= 0;
+        end
+    end
 
     // The device tables are shared between the control interface and channel
     // state machines.
