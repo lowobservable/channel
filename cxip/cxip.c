@@ -299,8 +299,13 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
 
         int count = epoll_wait(epfd, &event, 1, 250); // 250 ms
 
-        if (count == 0) {
+        if (count == 0 || (count == -1 && errno == EINTR)) {
             continue;
+        }
+
+        if (count < 0) {
+            perror("epoll_wait");
+            return false;
         }
 
         if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_SERVER) {
