@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/signalfd.h>
 #include <sys/epoll.h>
 #include <sys/param.h>
 #include <netinet/in.h>
@@ -23,9 +24,10 @@
 
 #define CLIENTS_MAX 2
 
-#define EVENT_SOURCE_SERVER 1
-#define EVENT_SOURCE_CLIENT 2
-#define EVENT_SOURCE_CHANNEL 3
+#define EVENT_SOURCE_SIGNAL 1
+#define EVENT_SOURCE_SERVER 2
+#define EVENT_SOURCE_CLIENT 3
+#define EVENT_SOURCE_CHANNEL 4
 
 #define EVENT_DATA(S, I) (((I) << 8) | (S))
 #define EVENT_SOURCE(D) ((D) & 0x000000ff)
@@ -255,44 +257,8 @@ static void usage(char *cmd)
     printf("Usage: %s [-lm] nnnn[:aa][,c]\n", cmd);
 }
 
-volatile bool stop = false;
-
-static void signal_handler(int signum)
-{
-    if (signum == SIGINT) {
-        stop = true;
-    }
-}
-
 static bool serve(int listen_sock, struct chan *chan)
 {
-    int epfd;
-
-    if ((epfd = epoll_create(1)) < 0) {
-        perror("epoll_create");
-        return false;
-    }
-
-    struct epoll_event ev;
-
-    // Add the server socket.
-    ev.events = EPOLLIN;
-    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_SERVER, 0);
-
-    if (epoll_ctl(epfd, EPOLL_CTL_ADD, listen_sock, &ev) < 0) {
-        perror("epoll_ctl");
-        return false;
-    }
-
-    // Add the channel UIO.
-    ev.events = EPOLLIN;
-    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_CHANNEL, 0);
-
-    if (epoll_ctl(epfd, EPOLL_CTL_ADD, chan->out.uio_fd, &ev) < 0) {
-        perror("epoll_ctl");
-        return false;
-    }
-
     struct state state;
 
     state.chan = chan;
@@ -313,25 +279,80 @@ static bool serve(int listen_sock, struct chan *chan)
         client->msg_buf_len = 0;
     }
 
+    int epfd;
+
+    if ((epfd = epoll_create(1)) < 0) {
+        perror("epoll_create");
+        return false;
+    }
+
+    struct epoll_event ev;
+
+    // Add the signal descriptor for shutdown.
+    sigset_t signal_mask;
+
+    sigemptyset(&signal_mask);
+    sigaddset(&signal_mask, SIGINT);
+    sigaddset(&signal_mask, SIGTERM);
+
+    if (sigprocmask(SIG_BLOCK, &signal_mask, NULL) != 0) {
+        perror("sigprocmask");
+        return false;
+    }
+
+    int signal_fd;
+
+    if ((signal_fd = signalfd(-1, &signal_mask, 0)) < 0) {
+        perror("signalfd");
+        return false;
+    }
+
+    ev.events = EPOLLIN;
+    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_SIGNAL, 0);
+
+    if (epoll_ctl(epfd, EPOLL_CTL_ADD, signal_fd, &ev) < 0) {
+        perror("epoll_ctl");
+        return false;
+    }
+
+    // Add the server socket.
+    ev.events = EPOLLIN;
+    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_SERVER, 0);
+
+    if (epoll_ctl(epfd, EPOLL_CTL_ADD, listen_sock, &ev) < 0) {
+        perror("epoll_ctl");
+        return false;
+    }
+
+    // Add the channel UIO.
+    ev.events = EPOLLIN;
+    ev.data.u32 = EVENT_DATA(EVENT_SOURCE_CHANNEL, 0);
+
+    if (epoll_ctl(epfd, EPOLL_CTL_ADD, chan->out.uio_fd, &ev) < 0) {
+        perror("epoll_ctl");
+        return false;
+    }
+
     printf("Listening...\n");
 
-    signal(SIGINT, signal_handler);
-
-    while (!stop) {
+    while (true) {
         struct epoll_event event;
 
-        int count = epoll_wait(epfd, &event, 1, 1000); // 1 s
-
-        if (count == 0 || (count == -1 && errno == EINTR)) {
-            continue;
-        }
+        int count = epoll_wait(epfd, &event, 1, 60000); // 1 min
 
         if (count < 0) {
             perror("epoll_wait");
             return false;
         }
 
-        if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_SERVER) {
+        if (count == 0) {
+            // NOTE: Timeout left as a placeholder.
+            continue;
+        }
+
+        if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_SIGNAL) {
+            break;
+        } else if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_SERVER) {
             int sock;
 
             sock = accept4(listen_sock, NULL, NULL, SOCK_NONBLOCK);
@@ -431,12 +452,9 @@ static bool serve(int listen_sock, struct chan *chan)
         }
     }
 
-    signal(SIGINT, SIG_DFL);
+    printf("\nStopped!\n");
 
-    if (stop) {
-        printf("\nStopped\n");
-    }
-
+    close(signal_fd);
     close(epfd);
 
     return true;
