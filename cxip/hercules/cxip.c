@@ -6,7 +6,6 @@
 
 #define CXIP_HOST "10.83.5.62"
 #define CXIP_PORT 3174
-#define CXIP_DEV_NUM 0x0060 // 3174-1L
 
 #define MSG_BUF_SIZE 16000
 
@@ -49,8 +48,6 @@ static int cxip_init_handler(DEVBLK *dev, int argc, char **argv)
 
     cxip->dev_num = dev->devnum;
     cxip->sock = -1;
-
-    cxip->dev_num = CXIP_DEV_NUM;
 
     if ((cxip->sock = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
         goto error;
@@ -418,13 +415,26 @@ void *cxip_worker(void *arg)
 
                 CXIP_LOG("[Worker] Unsolicited status %.2X\n", status);
 
-                int result = device_attention(dev, status);
+                int result;
+                int attempt = 1;
+
+                while (true) {
+                    result = device_attention(dev, status);
+
+                    if (result != 1 || attempt >= 5) {
+                        break;
+                    }
+
+                    CXIP_LOG("WARN: Hercules device is busy or pending, will retry\n");
+
+                    USLEEP(attempt * 1000);
+
+                    attempt++;
+                }
 
                 if (result == 1) {
-                    // TODO: What to do, queue this?
-                    CXIP_LOG("ERROR: Hercules device is busy or pending\n");
+                    CXIP_LOG("ERROR: Hercules device is still busy or pending after %d attempts\n", attempt);
                 } else if (result == 3) {
-                    // TODO: What to do, ignore this or queue it?
                     CXIP_LOG("ERROR: Hercules subchannel not valid or not enabled\n");
                 }
             } else {

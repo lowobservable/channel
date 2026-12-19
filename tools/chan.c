@@ -5,6 +5,8 @@
 #include <unistd.h>
 
 #include <real.h>
+
+#define __DANGEROUSLY_INCLUDE_EXEC
 #include <chan.h>
 
 static void usage(char *cmd);
@@ -32,12 +34,34 @@ int main(int argc, char **argv)
 
         if (argc > 2) {
             for (int index = 2; index < argc; index++) {
-                if (!chan_parse_dev_addr(argv[index], &dev_addr)) {
+                char *token;
+                char *rest = strdup(argv[index]);
+
+                if ((rest = strtok_r(rest, ",", &token)) == NULL) {
                     printf("Invalid device address: %s\n", argv[index]);
                     return EXIT_FAILURE;
                 }
 
-                selected_devs[dev_addr] = true;
+                int count = 1;
+
+                if (strlen(token) != 0) {
+                    // TODO: Replace atoi() with more robust parser.
+                    count = atoi(token);
+                }
+
+                if (!chan_parse_dev_addr(rest, &dev_addr)) {
+                    printf("Invalid device address: %s\n", argv[index]);
+                    return EXIT_FAILURE;
+                }
+
+                if (dev_addr + count - 1 > 0xff) {
+                    printf("Invalid device address: %s\n", argv[index]);
+                    return EXIT_FAILURE;
+                }
+
+                for (int offset = 0; offset < count; offset++) {
+                    selected_devs[dev_addr + offset] = true;
+                }
             }
         }
     } else if (argc > 1 && strcmp(argv[1], "dev") == 0) {
@@ -93,7 +117,7 @@ int main(int argc, char **argv)
 static void usage(char *cmd)
 {
     printf("Usage:\n");
-    printf("  %s [regs [aa ...]]\n", cmd);
+    printf("  %s [regs [aa[,c] ...]]\n", cmd);
     printf("  %s dev aa id\n", cmd);
     printf("  %s wrap\n", cmd);
 }

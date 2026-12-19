@@ -1527,6 +1527,12 @@ module axi_mm_channel_out_tb;
 
         wait(channel.irq);
 
+        control_bfm.read(16'h0000, data, resp);
+
+        `assert_equal(resp, 2'b00, "read should be successful");
+        `assert_high(data[23], "device interrupt should be asserted");
+        `assert_equal(data[31:24], 8'h1a, "device address should be 1A");
+
         control_bfm.read(16'h11a4, data, resp);
 
         `assert_equal(resp, 2'b00, "read should be successful");
@@ -1543,6 +1549,11 @@ module axi_mm_channel_out_tb;
         `assert_low(data[15], "not status pending");
 
         `assert_low(channel.irq, "interrupt should be deasserted");
+
+        control_bfm.read(16'h0000, data, resp);
+
+        `assert_equal(resp, 2'b00, "read should be successful");
+        `assert_low(data[23], "device interrupt should be deasserted");
 
         $display("END: test_interrupt");
     end

@@ -13,7 +13,7 @@ module channel_out_protocol_tb;
     reg protocol_out_tready = 0;
 
     reg [1:0] protocol_data_direction = 2'b00; // Not specified
-    reg protocol_burst = 0; // Selector channel behavior
+    reg protocol_burst = 0;
 
     wire [7:0] bus_in;
     wire bus_in_parity;

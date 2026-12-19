@@ -10,7 +10,9 @@
 #include <real.h>
 #include <util.h>
 
+#define __DANGEROUSLY_INCLUDE_EXEC
 #include "chan.h"
+
 #include "mock_cu.h"
 
 #define REG_CHANNEL(R) (R)
@@ -520,14 +522,21 @@ static bool test_interrupt(struct chan_out *out, struct mock_cu *mock_cu)
 
     printf("Waiting for interrupt...\n");
 
-    chan_result = chan_out_interrupt_wait(out);
+    uint8_t addr;
 
-    if (chan_result != 0) {
+    chan_result = chan_out_interrupt_wait(out, &addr);
+
+    if (chan_result != 1) {
         printf("FAIL: chan_out_interrupt_wait error: %d\n", chan_result);
         return false;
     }
 
     printf("Interrupted!\n");
+
+    if (addr != 0xff) {
+        printf("FAIL: expected address to be FF: %.2X\n", addr);
+        return false;
+    }
 
     uint8_t pending_status = 0;
 

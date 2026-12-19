@@ -30,6 +30,7 @@
 #    "/home/user/work/rtl/channel_out_protocol.v"
 #    "/home/user/work/rtl/device_table.v"
 #    "/home/user/work/rtl/device_scheduler.v"
+#    "/home/user/work/rtl/device_arbiter.v"
 #    "/home/user/work/rtl/frontend_out.v"
 #    "/home/user/work/rtl/mock_cu.v"
 #    "/home/user/work/rtl/tee.v"
@@ -58,6 +59,7 @@ proc checkRequiredFiles { origin_dir} {
  "[file normalize "$origin_dir/rtl/channel_out_protocol.v"]"\
  "[file normalize "$origin_dir/rtl/device_table.v"]"\
  "[file normalize "$origin_dir/rtl/device_scheduler.v"]"\
+ "[file normalize "$origin_dir/rtl/device_arbiter.v"]"\
  "[file normalize "$origin_dir/rtl/frontend_out.v"]"\
  "[file normalize "$origin_dir/rtl/mock_cu.v"]"\
  "[file normalize "$origin_dir/rtl/tee.v"]"\
@@ -205,6 +207,7 @@ set files [list \
  [file normalize "${origin_dir}/rtl/channel_out_protocol.v" ]\
  [file normalize "${origin_dir}/rtl/device_table.v" ]\
  [file normalize "${origin_dir}/rtl/device_scheduler.v" ]\
+ [file normalize "${origin_dir}/rtl/device_arbiter.v" ]\
  [file normalize "${origin_dir}/rtl/frontend_out.v" ]\
  [file normalize "${origin_dir}/rtl/mock_cu.v" ]\
  [file normalize "${origin_dir}/rtl/tee.v" ]\

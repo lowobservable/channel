@@ -14,8 +14,6 @@
 
 `default_nettype none
 
-// TODO: Replace this priority scheduler with a fairer round robin
-// implementation to avoid a single device blocking the channel
 module device_scheduler (
     input wire clk,
     input wire reset,
@@ -32,32 +30,15 @@ module device_scheduler (
 );
     reg [255:0] request;
 
-    wire [255:0] selected_request = request & (-request);
-
-    reg [255:0] mask [7:0];
-
-    initial
-    begin
-        mask[0] = 256'haaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;
-        mask[1] = 256'hcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc;
-        mask[2] = 256'hf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0;
-        mask[3] = 256'hff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00;
-        mask[4] = 256'hffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000;
-        mask[5] = 256'hffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000;
-        mask[6] = 256'hffffffffffffffff0000000000000000ffffffffffffffff0000000000000000;
-        mask[7] = 256'hffffffffffffffffffffffffffffffff00000000000000000000000000000000;
-    end
-
     wire [7:0] address;
+    wire address_valid;
 
-    genvar i;
+    device_arbiter arbiter (
+        .request(request),
 
-    generate
-        for (i = 0; i < 8; i = i + 1)
-        begin
-            assign address[i] = |(selected_request & mask[i]);
-        end
-    endgenerate
+        .address(address),
+        .address_valid(address_valid)
+    );
 
     always @(posedge clk)
     begin
@@ -70,7 +51,7 @@ module device_scheduler (
             out_tvalid <= 0;
         end
 
-        if (!out_tvalid && |request)
+        if (!out_tvalid && address_valid)
         begin
             out_tdata <= address;
             out_tvalid <= 1;

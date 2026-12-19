@@ -120,9 +120,19 @@ module axi_mm_channel_out #(
     reg clear_start_pending;
     reg clear_status_pending;
 
+    wire device_interrupt;
+    wire [7:0] device_interrupt_address;
+
+    device_arbiter device_interrupt_arbiter (
+        .request(status_pending),
+
+        .address(device_interrupt_address),
+        .address_valid(device_interrupt)
+    );
+
     always @(posedge aclk)
     begin
-        irq <= |status_pending;
+        irq <= device_interrupt;
 
         if (!aresetn)
         begin
@@ -221,7 +231,7 @@ module axi_mm_channel_out #(
     // The control interface...
     //
     //     ---- ---- | ---- ---- | ---- ---- | ---- ----
-    // C0:           |           |           |         E <- "Channel enable"
+    // C0: AAAA AAAA | D         |           |         E <- "Channel enable"
     //               |           |           |
     // C2: DDDD DDDD | DDDD DDDD | DDDD    W |         F <- Frontend enable
     // C3: RRRR RRRR | RRRR RRRR | RRRR    ^--------------- Wrap tester enable
@@ -363,7 +373,7 @@ module axi_mm_channel_out #(
                 case (raddr[3:0])
                     4'h0:
                     begin
-                        s_axi_rdata <= { 31'b0, channel_enable };
+                        s_axi_rdata <= { device_interrupt_address, device_interrupt, 22'b0, channel_enable };
                     end
 
                     4'h4: // TODO: Temporary debug register
@@ -687,7 +697,7 @@ module axi_mm_channel_out #(
 
     wire [1:0] channel_data_direction = { 1'b1, command[0] };
     reg channel_suppress_status = 1;
-    reg channel_burst = 0;
+    reg channel_burst;
     wire channel_connected;
     wire channel_request;
 
@@ -774,6 +784,8 @@ module axi_mm_channel_out #(
             case (channel_state)
                 CHANNEL_STATE_IDLE:
                 begin
+                    channel_burst <= 0;
+
                     if (channel_scheduler_out_tvalid)
                     begin
                         scheduled <= 1;
@@ -804,8 +816,6 @@ module axi_mm_channel_out #(
 
                 CHANNEL_STATE_REQUEST_1:
                 begin
-                    // TODO: channel_burst <= no contention, probably
-
                     channel_in_tdata <= 24'h010000; // XXX - Select Requestor
                     channel_in_tvalid <= 1;
 
@@ -893,6 +903,8 @@ module axi_mm_channel_out #(
 
                 CHANNEL_STATE_START_1:
                 begin
+                    channel_burst <= 1;
+
                     if (command[3:0] == 4'h0 || command[3:0] == 4'h8)
                     begin
                         // Test I/O and other reserved commands are reserved for
@@ -932,8 +944,6 @@ module axi_mm_channel_out #(
 
                 CHANNEL_STATE_START_2:
                 begin
-                    // TODO: channel_burst <= no contention, probably
-
                     channel_in_tdata <= { 3'b0, command_chained, 4'h2, channel_device_address, command }; // XXX - Initial Selection
                     channel_in_tvalid <= 1;
 
@@ -1071,7 +1081,7 @@ module axi_mm_channel_out #(
                 begin
                     channel_out_tready <= 1;
 
-                    // TODO: channel_burst <= no contention, probably
+                    channel_burst <= subchannel_active; // TODO: Based on contention
 
                     // TODO: !device_enable handling here is probably a little
                     // more complex than outlined... this works for the simple

@@ -2,7 +2,7 @@ CFLAGS = -Wall -W -I../libhack
 
 all: libchan.a test_mock
 
-libchan.a: chan_out.o chan.o mock_cu.o
+libchan.a: chan_out.o chan.o exec.o mock_cu.o
 	$(AR) rcs $@ $^
 
 test_mock: test_mock.c libchan.a ../libhack/libhack.a

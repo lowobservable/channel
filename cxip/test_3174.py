@@ -5,9 +5,12 @@ import struct
 import socket
 import time
 
-ENCODING = 'ibm037'
+CXIP = ('ebaz1', 3174)
+
+EBCDIC_ENCODING = 'ibm037'
 
 CMD_NOP = 0x03
+CMD_BASIC_SENSE = 0x04
 CMD_SENSE_ID = 0xe4
 CMD_EW = 0x05 # Erase / Write
 CMD_RM = 0x06 # Read Modified
@@ -16,7 +19,7 @@ def main():
     dev_num = 0x0060
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.connect(('ebaz1', 3174))
+        sock.connect(CXIP)
 
         cxip_open(sock, dev_num)
 
@@ -28,16 +31,26 @@ def main():
             (status, _) = cxip_exec(sock, dev_num, CMD_NOP)
         except CxipError as error:
             if error.num == 5:
-                pass
+                print(f'Device {dev_num:04X} is not operational, CU is likely offine. Waiting for status...')
+
+                (_, status, solicited) = wait_for_status(sock)
             else:
                 raise
 
-        if status is None:
-            print(f'Device {dev_num:04X} is not operational, waiting...')
-
-            (_, status, solicited) = wait_for_status(sock)
-
         print(f'\tstatus = {status!r}')
+
+        # If the device returns unit check, we need to perform basic sense or
+        # the control unit will remain busy - this doesn't matter if there is
+        # only a single terminal being used but if we have MVS attached to the
+        # first terminal it will not generate any attention status (raie request
+        # in) while waiting for sense data to be returned.
+        if ChanStatus.UC in status:
+            print(f'Device {dev_num:04X} unit check, BASIC SENSE...')
+
+            (status, data) = cxip_exec(sock, dev_num, CMD_BASIC_SENSE, 32)
+
+            print(f'\tstatus = {status!r}')
+            print('\tdata = ' + ' '.join(['{0:02x}'.format(x) for x in data]))
 
         print('SENSE ID...')
 
@@ -53,7 +66,7 @@ def main():
         aid = None
 
         while True:
-            screen = format_screen(aid)
+            screen = format_screen(dev_num, aid)
 
             print('ERASE/WRITE...')
 
@@ -78,23 +91,27 @@ def main():
             else:
                 print(f'Unexpected status: {status!r}')
 
-def format_screen(aid):
+def format_screen(dev_num, aid):
     screen = bytearray()
 
     screen.append(0x43) # WCC
 
     screen += bytes([0x11, 0x40, 0x40]) # SBA
     screen += bytes([0x1d, 0xf8]) # SF
-    screen += '3174-1L CXIP TEST PROGRAM'.encode(ENCODING)
+    screen += '3174-1L CXIP TEST PROGRAM'.encode(EBCDIC_ENCODING)
 
     screen += bytes([0x11, 0xc2, 0x60]) # SBA
     screen += bytes([0x1d, 0xf4]) # SF
-    screen += 'Press AID key...'.encode(ENCODING)
+    screen += f'Your terminal is device {dev_num:02X}'.encode(EBCDIC_ENCODING)
+
+    screen += bytes([0x11, 0xc5, 0x40]) # SBA
+    screen += bytes([0x1d, 0xf4]) # SF
+    screen += 'Press AID key...'.encode(EBCDIC_ENCODING)
 
     if aid is not None:
-        screen += bytes([0x11, 0xc5, 0x40]) # SBA
+        screen += bytes([0x11, 0xc7, 0x60]) # SBA
         screen += bytes([0x1d, 0xf4]) # SF
-        screen += f'Last AID = {aid:02x}'.encode(ENCODING)
+        screen += f'Last AID = {aid:02x}'.encode(EBCDIC_ENCODING)
 
     return screen
 

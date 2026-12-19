@@ -60,7 +60,7 @@ int chan_out_config(struct chan_out *out, bool enable, bool frontend_enable);
 
 int chan_out_dev_config(struct chan_out *out, uint8_t addr, bool enable);
 
-int chan_out_interrupt_wait(struct chan_out *out);
+int chan_out_interrupt_wait(struct chan_out *out, uint8_t *addr);
 
 int chan_out_test(struct chan_out *out, uint8_t addr, uint8_t *status);
 
@@ -74,6 +74,17 @@ void chan_out_debug(struct chan_out *out);
 
 void chan_out_dev_debug(struct chan_out *out, uint8_t addr);
 
+bool chan_parse_dev_addr(char *str, uint8_t *addr);
+
+char *chan_fmt_status(uint8_t status, char *buf, size_t size);
+
+char *chan_fmt_cmd(uint8_t cmd, char *buf, size_t size);
+
+#ifdef __DANGEROUSLY_INCLUDE_EXEC
+// These execute helpers will clear pending status for other devices while
+// attempting to reach completion of the requested command, they should only be
+// used if one channel device is enabled to avoid losing status.
+
 ssize_t chan_exec(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flags, void *buf, size_t count, uint8_t *status);
 
 ssize_t chan_exec_basic_sense(struct chan_out *out, uint8_t addr, void *buf, size_t count, uint8_t *status);
@@ -81,11 +92,6 @@ ssize_t chan_exec_basic_sense(struct chan_out *out, uint8_t addr, void *buf, siz
 ssize_t chan_exec_sense_id(struct chan_out *out, uint8_t addr, void *buf, size_t count, uint8_t *status);
 
 int chan_exec_nop(struct chan_out *out, uint8_t addr, uint8_t *status);
-
-bool chan_parse_dev_addr(char *str, uint8_t *addr);
-
-char *chan_fmt_status(uint8_t status, char *buf, size_t size);
-
-char *chan_fmt_cmd(uint8_t cmd, char *buf, size_t size);
+#endif
 
 #endif

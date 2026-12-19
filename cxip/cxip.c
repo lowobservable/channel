@@ -21,7 +21,7 @@
 
 #include <cxip_protocol.h>
 
-#define CLIENTS_MAX 1
+#define CLIENTS_MAX 2
 
 #define EVENT_SOURCE_SERVER 1
 #define EVENT_SOURCE_CLIENT 2
@@ -33,6 +33,7 @@
 
 struct chan {
     struct chan_out out;
+    struct dev *devs[256];
     uint8_t *recv_buf; // Client message buffer is used when sending data to the device
 };
 
@@ -50,7 +51,7 @@ struct dev {
 
 struct client {
     int id;
-    char name[16]; // Client IP address for now
+    char name[50]; // Client IP address and port, for now
     int sock;
     uint8_t *msg_buf;
     size_t msg_buf_size;
@@ -59,12 +60,11 @@ struct client {
 
 struct state {
     struct chan *chan;
-    struct dev *dev;
     struct client clients[CLIENTS_MAX];
 };
 
 static void usage(char *cmd);
-static bool serve(int listen_sock, struct chan *chan, struct dev *dev);
+static bool serve(int listen_sock, struct chan *chan);
 
 static bool handle_connect(int sock, struct client **client, struct state *state);
 static bool handle_client_data(struct client *client, struct state *state);
@@ -73,12 +73,13 @@ static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, stru
 static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len, struct state *state);
 static bool handle_dev_status(struct dev *dev, uint8_t status);
 
-static struct dev *find_dev(struct state *state, int num);
+static void clear_dev_state(struct dev *dev);
+static struct dev *find_dev_by_num(struct state *state, uint16_t num);
 static struct client *find_client(struct state *state, int id);
 static bool close_client(struct client *client, struct state *state);
 
 static bool parse_dev_num(char *str, uint16_t *num);
-static bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr);
+static bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr, int *count);
 
 int main(int argc, char **argv)
 {
@@ -118,8 +119,9 @@ int main(int argc, char **argv)
 
     uint16_t dev_num;
     uint8_t dev_addr;
+    int dev_count;
 
-    if (!parse_dev_config(dev_config, &dev_num, &dev_addr)) {
+    if (!parse_dev_config(dev_config, &dev_num, &dev_addr, &dev_count)) {
         printf("Invalid device config: %s\n", argv[optind]);
         return EXIT_FAILURE;
     }
@@ -168,6 +170,10 @@ int main(int argc, char **argv)
 
     struct chan chan;
 
+    for (int index = 0; index < 256; index++) {
+        chan.devs[index] = NULL;
+    }
+
     int result = chan_out_open(&chan.out, false);
 
     if (result == -1) {
@@ -178,19 +184,29 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    for (int offset = 0; offset < dev_count; offset++) {
+        struct dev *dev;
+
+        if ((dev = malloc(sizeof(struct dev))) == NULL) {
+            perror("malloc");
+            return EXIT_FAILURE;
+        }
+
+        dev->num = dev_num + offset;
+        dev->chan = &chan;
+        dev->addr = dev_addr + offset;
+
+        clear_dev_state(dev);
+
+        chan.devs[dev->addr] = dev;
+
+        printf("Device number %.4X configured for address %.2X\n", dev->num, dev->addr);
+    }
+
     if ((chan.recv_buf = malloc(chan.out.udmabuf.size)) == NULL) {
         perror("malloc");
         return EXIT_FAILURE;
     }
-
-    struct dev dev;
-
-    dev.num = dev_num;
-    dev.chan = &chan;
-    dev.addr = dev_addr;
-    dev.client = NULL;
-
-    printf("Device number %.4X configured for address %.2X\n", dev.num, dev.addr);
 
     chan_out_config(&chan.out, true, frontend_enable);
 
@@ -210,13 +226,21 @@ int main(int argc, char **argv)
         mock_cu_arrange(&mock_cu, false, false, false, 16);
     }
 
-    bool success = serve(listen_sock, &chan, &dev);
+    bool success = serve(listen_sock, &chan);
 
     if (mock_enable) {
         mock_cu_close(&mock_cu);
     }
 
     chan_out_close(&chan.out, true);
+
+    for (int index = 0; index < 256; index++) {
+        if (chan.devs[index] != NULL) {
+            free(chan.devs[index]);
+
+            chan.devs[index] = NULL;
+        }
+    }
 
     free(chan.recv_buf);
 
@@ -228,7 +252,7 @@ int main(int argc, char **argv)
 
 static void usage(char *cmd)
 {
-    printf("Usage: %s [-lm] nnnn[:aa]\n", cmd);
+    printf("Usage: %s [-lm] nnnn[:aa][,c]\n", cmd);
 }
 
 volatile bool stop = false;
@@ -240,7 +264,7 @@ static void signal_handler(int signum)
     }
 }
 
-static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
+static bool serve(int listen_sock, struct chan *chan)
 {
     int epfd;
 
@@ -272,7 +296,6 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
     struct state state;
 
     state.chan = chan;
-    state.dev = dev;
 
     for (size_t index = 0; index < CLIENTS_MAX; index++) {
         struct client *client = &state.clients[index];
@@ -297,7 +320,7 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
     while (!stop) {
         struct epoll_event event;
 
-        int count = epoll_wait(epfd, &event, 1, 250); // 250 ms
+        int count = epoll_wait(epfd, &event, 1, 1000); // 1 s
 
         if (count == 0 || (count == -1 && errno == EINTR)) {
             continue;
@@ -311,7 +334,13 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
         if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_SERVER) {
             int sock;
 
-            if ((sock = accept4(listen_sock, NULL, NULL, SOCK_NONBLOCK)) < 0) {
+            sock = accept4(listen_sock, NULL, NULL, SOCK_NONBLOCK);
+
+            if (sock == -1 && errno == ECONNABORTED) {
+                continue;
+            }
+
+            if (sock < 0) {
                 perror("accept4");
                 return false;
             }
@@ -323,13 +352,13 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
             }
 
             if (client == NULL) {
-                printf("Connection rejected, client connection limit reached\n");
+                printf("Connection rejected, client connection limit reached: %d\n", CLIENTS_MAX);
 
                 close(sock);
                 continue;
             }
 
-            ev.events = EPOLLIN | EPOLLET | EPOLLRDHUP | EPOLLHUP;
+            ev.events = EPOLLIN | EPOLLRDHUP | EPOLLHUP;
             ev.data.u32 = EVENT_DATA(EVENT_SOURCE_CLIENT, client->id);
 
             if (epoll_ctl(epfd, EPOLL_CTL_ADD, client->sock, &ev) < 0) {
@@ -359,16 +388,25 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
                 }
             }
         } else if (EVENT_SOURCE(event.data.u32) == EVENT_SOURCE_CHANNEL) {
+            uint8_t addr;
+
             // This should not block as we are only here if we've been
             // interrupted.
-            if (chan_out_interrupt_wait(&chan->out) != 0) {
-                printf("chan_out_interrupt_wait error\n");
+            int wait_result = chan_out_interrupt_wait(&chan->out, &addr);
+
+            if (wait_result < 0) {
+                printf("chan_out_interrupt_wait error: %d\n", wait_result);
                 return false;
+            }
+
+            // Only device interrupts are expected.
+            if (wait_result != 1) {
+                continue;
             }
 
             uint8_t status;
 
-            int test_result = chan_out_test(&dev->chan->out, dev->addr, &status);
+            int test_result = chan_out_test(&chan->out, addr, &status);
 
             if (test_result < 0) {
                 printf("chan_out_test error: %d\n", test_result);
@@ -376,7 +414,14 @@ static bool serve(int listen_sock, struct chan *chan, struct dev *dev)
             }
 
             if (test_result == 0) {
-                printf("WARN: Spurious interrupt, no status pending\n");
+                printf("WARN: Spurious interrupt, no status pending for device: %.2X\n", addr);
+                continue;
+            }
+
+            struct dev *dev = chan->devs[addr];
+
+            if (dev == NULL) {
+                printf("WARN: Pending status from unconfigured device: %.2X\n", addr);
                 continue;
             }
 
@@ -411,15 +456,19 @@ static bool handle_connect(int sock, struct client **client, struct state *state
     struct sockaddr_in addr;
     socklen_t addr_len = sizeof(struct sockaddr_in);
 
-    if (getpeername(sock, (struct sockaddr_in *) &addr, &addr_len) < 0) {
+    if (getpeername(sock, (struct sockaddr *) &addr, &addr_len) < 0) {
         perror("getpeername");
         return false;
     }
 
-    if (inet_ntop(AF_INET, &addr.sin_addr, free_client->name, 15) == NULL) {
+    char client_ip_address[INET_ADDRSTRLEN];
+
+    if (inet_ntop(AF_INET, &addr.sin_addr, client_ip_address, sizeof(client_ip_address)) == NULL) {
         perror("inet_ntop");
         return false;
     }
+
+    snprintf(free_client->name, 50, "%s:%d", client_ip_address, ntohs(addr.sin_port));
 
     free_client->sock = sock;
     free_client->msg_buf_len = 0;
@@ -456,7 +505,7 @@ static bool handle_client_data(struct client *client, struct state *state)
         ssize_t msg_len = cxip_decode_msg(client->msg_buf, client->msg_buf_len, &msg);
 
         if (msg_len < 0) {
-            printf("ERROR: Invalid message\n");
+            printf("WARN: Client %s sent invalid message, closing connection\n", client->name);
 
             return close_client(client, state);
         }
@@ -470,6 +519,12 @@ static bool handle_client_data(struct client *client, struct state *state)
         }
 
         discard_msg(client, msg_len);
+    }
+
+    if (client->msg_buf_size == client->msg_buf_len) {
+        printf("WARN: Client %s filled message buffer with incomplete message, closing connection\n", client->name);
+
+        return close_client(client, state);
     }
 
     return true;
@@ -491,7 +546,7 @@ static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, stru
     if (cxip_decode_start(msg, msg_len, NULL, NULL, NULL, NULL, NULL)) {
         return handle_start_msg(client, msg, msg_len, state);
     } else if (cxip_decode_open(msg, msg_len, &dev_num)) {
-        struct dev *dev = find_dev(state, dev_num);
+        struct dev *dev = find_dev_by_num(state, dev_num);
 
         if (dev == NULL) {
             printf("WARN: Device %.4X is not defined\n", dev_num);
@@ -507,11 +562,13 @@ static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, stru
 
         printf("%.4X | %.2X | Open   |\n", dev->num, dev->addr);
 
+        clear_dev_state(dev);
+
         dev->client = client;
 
         return cxip_send_ack(client->sock);
     } else if (cxip_decode_close(msg, msg_len, &dev_num)) {
-        struct dev *dev = find_dev(state, dev_num);
+        struct dev *dev = find_dev_by_num(state, dev_num);
 
         if (dev == NULL) {
             printf("WARN: Device %.4X is not defined\n", dev_num);
@@ -527,7 +584,7 @@ static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, stru
 
         printf("%.4X | %.2X | Close  |\n", dev->num, dev->addr);
 
-        dev->client = NULL;
+        clear_dev_state(dev);
 
         return cxip_send_ack(client->sock);
     } else {
@@ -550,7 +607,7 @@ static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len
         return false;
     }
 
-    struct dev *dev = find_dev(state, dev_num);
+    struct dev *dev = find_dev_by_num(state, dev_num);
 
     if (dev == NULL) {
         printf("WARN: Device %.4X is not defined\n", dev_num);
@@ -608,7 +665,7 @@ static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len
 static bool handle_dev_status(struct dev *dev, uint8_t status)
 {
     if (dev->client == NULL) {
-        printf("WARN: Status not expected for inactive device\n");
+        printf("WARN: Status not expected for inactive device: %.4X\n", dev->num);
         return true;
     }
 
@@ -652,10 +709,24 @@ static bool handle_dev_status(struct dev *dev, uint8_t status)
     return cxip_send_status(sock, dev->num, status, solicited);
 }
 
-static struct dev *find_dev(struct state *state, int num)
+static void clear_dev_state(struct dev *dev)
 {
-    if (state->dev != NULL && state->dev->num == num) {
-        return state->dev;
+    assert(dev != NULL);
+
+    dev->client = NULL;
+    dev->solicited = false;
+    dev->cmd = 0x00;
+    dev->count = 0;
+}
+
+static struct dev *find_dev_by_num(struct state *state, uint16_t num)
+{
+    for (int index = 0; index < 256; index++) {
+        struct dev *dev = state->chan->devs[index];
+
+        if (dev != NULL && dev->num == num) {
+            return dev;
+        }
     }
 
     return NULL;
@@ -683,8 +754,12 @@ static struct client *find_client(struct state *state, int id)
 
 static bool close_client(struct client *client, struct state *state)
 {
-    if (state->dev != NULL && state->dev->client == client) {
-        struct dev *dev = state->dev;
+    for (int index = 0; index < 256; index++) {
+        struct dev *dev = state->chan->devs[index];
+
+        if (dev == NULL || dev->client != client) {
+            continue;
+        }
 
         chan_out_dev_config(&dev->chan->out, dev->addr, false);
 
@@ -709,11 +784,11 @@ static bool parse_dev_num(char *str, uint16_t *num)
     size_t digits = 0;
 
     for (size_t index = 0; index < strlen(str); index++) {
-        if (isblank(str[index])) {
+        if (isblank((unsigned char) str[index])) {
             continue;
         }
 
-        if (!isxdigit(str[index])) {
+        if (!isxdigit((unsigned char) str[index])) {
             return false;
         }
 
@@ -737,7 +812,7 @@ static bool parse_dev_num(char *str, uint16_t *num)
     return true;
 }
 
-static bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr)
+static bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr, int *count)
 {
     if (config == NULL) {
         return false;
@@ -745,6 +820,19 @@ static bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr)
 
     char *token;
     char *rest = config;
+
+    // Extract the count first, in this case the "token" is the portion after
+    // the delimiter.
+    if ((rest = strtok_r(rest, ",", &token)) == NULL) {
+        return false;
+    }
+
+    if (strlen(token) != 0) {
+        // TODO: Replace atoi() with more robust parser.
+        *count = atoi(token);
+    } else {
+        *count = 1;
+    }
 
     if ((token = strtok_r(rest, ":", &rest)) == NULL) {
         return false;
@@ -754,12 +842,25 @@ static bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr)
         return false;
     }
 
-    if (strlen(rest) == 0) {
+    if (strlen(rest) != 0) {
+        if (!chan_parse_dev_addr(rest, addr)) {
+            return false;
+        }
+    } else {
         *addr = (uint8_t) (*num & 0xff);
-        return true;
     }
 
-    token = rest;
+    if (*count < 1) {
+        return false;
+    }
 
-    return chan_parse_dev_addr(token, addr);
+    if (*addr + *count - 1 > 0xff) {
+        return false;
+    }
+
+    if (*num + *count - 1 > 0xffff) {
+        return false;
+    }
+
+    return true;
 }

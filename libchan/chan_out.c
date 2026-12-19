@@ -75,6 +75,12 @@ int chan_out_open(struct chan_out *out, bool ignore_state)
         return CHAN_ERR_CHANNEL_STATE;
     }
 
+    if (!ignore_state) {
+        for (int addr = 0; addr <= 0xff; addr++) {
+            out->regs[REG_DEVICE(addr, 0)] = 0x00000000;
+        }
+    }
+
     return 0;
 }
 
@@ -89,6 +95,10 @@ int chan_out_close(struct chan_out *out, bool reset)
     if (reset) {
         out->regs[REG_CHANNEL(0)] = 0x00000000;
         out->regs[REG_CHANNEL(2)] = 0x00000000;
+
+        for (int addr = 0; addr <= 0xff; addr++) {
+            out->regs[REG_DEVICE(addr, 0)] = 0x00000000;
+        }
 
         if (!interrupt_config(out, false)) {
             result = CHAN_ERR_UIO;
@@ -150,7 +160,7 @@ int chan_out_dev_config(struct chan_out *out, uint8_t addr, bool enable)
     return 0;
 }
 
-int chan_out_interrupt_wait(struct chan_out *out)
+int chan_out_interrupt_wait(struct chan_out *out, uint8_t *addr)
 {
     if (out == NULL) {
         return CHAN_ERR_ARGS;
@@ -167,6 +177,20 @@ int chan_out_interrupt_wait(struct chan_out *out)
     }
 
     out->interrupt_count = interrupt_count;
+
+    uint32_t reg = out->regs[REG_CHANNEL(0)];
+
+    // NOTE: Currently ALL interrupts are associated with a device, in the
+    // future it is possible there will be channel level interrupts.
+    if (reg & 0x00800000) {
+        if (addr != NULL) {
+            *addr = (reg & 0xff000000) >> 24;
+        }
+
+        return 1;
+    }
+
+    printf("WARN: Expected device interrupt\n");
 
     return 0;
 }
