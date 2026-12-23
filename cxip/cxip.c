@@ -36,7 +36,6 @@
 struct chan {
     struct chan_out out;
     struct dev *devs[256];
-    uint8_t *recv_buf; // Client message buffer is used when sending data to the device
 };
 
 struct dev {
@@ -45,8 +44,6 @@ struct dev {
     uint8_t addr;
     struct client *client;
     bool solicited;
-    uint8_t cmd;
-    size_t count;
 };
 
 #define MSG_BUF_SIZE(D) (MAX((D) + 32, 1024))
@@ -74,6 +71,7 @@ static void discard_msg(struct client *client, size_t msg_len);
 static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, struct state *state);
 static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len, struct state *state);
 static bool handle_dev_status(struct dev *dev, uint8_t status);
+static bool handle_dev_completion(struct dev *dev);
 
 static void clear_dev_state(struct dev *dev);
 static struct dev *find_dev_by_num(struct state *state, uint16_t num);
@@ -205,11 +203,6 @@ int main(int argc, char **argv)
         printf("Device number %.4X configured for address %.2X\n", dev->num, dev->addr);
     }
 
-    if ((chan.recv_buf = malloc(chan.out.udmabuf.size)) == NULL) {
-        perror("malloc");
-        return EXIT_FAILURE;
-    }
-
     chan_out_config(&chan.out, true, frontend_enable);
 
     struct mock_cu mock_cu;
@@ -243,8 +236,6 @@ int main(int argc, char **argv)
             chan.devs[index] = NULL;
         }
     }
-
-    free(chan.recv_buf);
 
     close(listen_sock);
     close(mem_fd);
@@ -638,7 +629,7 @@ static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len
     }
 
     // Determine if the command will result in data being received from the
-    // device.
+    // device, if receiving we don't need the pointer to the client data.
     bool is_recv_cmd = !(cmd & 0x01);
 
     if (is_recv_cmd) {
@@ -674,8 +665,6 @@ static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len
     }
 
     dev->solicited = true;
-    dev->cmd = cmd;
-    dev->count = count;
 
     return true;
 }
@@ -687,44 +676,74 @@ static bool handle_dev_status(struct dev *dev, uint8_t status)
         return true;
     }
 
-    int sock = dev->client->sock;
-
     bool solicited = dev->solicited;
+
+    struct chan_out_dev *chan_dev = &dev->chan->out.devs[dev->addr];
+
+    if (solicited) {
+        if (chan_dev->completion_pending) {
+            if (!handle_dev_completion(dev)) {
+                return false;
+            }
+        }
+
+        // I think a solitary CE is the only penultimate status, all other
+        // combinations should indicate the command was not accepted or has been
+        // completed meaning anything that follows is unsolicited.
+        if (status != CHAN_STATUS_CE) {
+            dev->solicited = false;
+        }
+    } else if (chan_dev->completion_pending) {
+        printf("ERROR: Completion pending not expected with unsolicited status\n");
+        return false;
+    }
 
     char fmt_status_buf[CHAN_FMT_STATUS_BUF_SIZE];
 
-    if (solicited && dev->count > 0 && (status & CHAN_STATUS_CE)) {
-        ssize_t result = chan_out_complete(&dev->chan->out, dev->addr, dev->cmd, dev->chan->recv_buf, dev->count);
-
-        if (result < 0) {
-            printf("chan_out_complete error: %zd\n", result);
-            return false;
-        }
-
-        size_t transfer_count = result;
-        size_t residual_count = dev->count - transfer_count;
-
-        printf("%.4X | %.2X | Data   | [Transfer = %zu] [Count = %zu] [Residual = %zu]\n", dev->num, dev->addr, transfer_count, dev->count, residual_count);
-
-        bool is_send_cmd = dev->cmd & 0x01;
-
-        if (is_send_cmd) {
-            cxip_send_count(sock, dev->num, transfer_count);
-        } else {
-            cxip_send_data(sock, dev->num, dev->chan->recv_buf, transfer_count);
-        }
-    }
-
-    // I think a solitary CE is the only penultimate status, all other
-    // combinations should indicate the command was not accepted or has been
-    // completed.
-    if (solicited && status != CHAN_STATUS_CE) {
-        dev->solicited = false;
-    }
-
     printf("%.4X | %.2X | Status | %s %s\n", dev->num, dev->addr, chan_fmt_status(status, fmt_status_buf, sizeof(fmt_status_buf)), !solicited ? "[Unsolicited]" : "");
 
-    return cxip_send_status(sock, dev->num, status, solicited);
+    return cxip_send_status(dev->client->sock, dev->num, status, solicited);
+}
+
+static bool handle_dev_completion(struct dev *dev)
+{
+    struct chan_out_dev *chan_dev = &dev->chan->out.devs[dev->addr];
+
+    bool is_recv_cmd = !(chan_dev->cmd & 0x01);
+
+    size_t buf_size = 0;
+    void *buf = NULL;
+
+    if (is_recv_cmd && chan_dev->count > 0) {
+        buf_size = chan_dev->count;
+
+        if ((buf = malloc(buf_size)) == NULL) {
+            perror("malloc");
+            return false;
+        }
+    }
+
+    ssize_t result = chan_out_complete(&dev->chan->out, dev->addr, buf, buf_size);
+
+    if (result < 0) {
+        printf("chan_out_complete error: %zd\n", result);
+        return false;
+    }
+
+    size_t transfer_count = result;
+    size_t residual_count = chan_dev->count - transfer_count;
+
+    printf("%.4X | %.2X | Data   | [Transfer = %zu] [Count = %zu] [Residual = %zu]\n", dev->num, dev->addr, transfer_count, chan_dev->count, residual_count);
+
+    if (is_recv_cmd) {
+        cxip_send_data(dev->client->sock, dev->num, buf, transfer_count);
+
+        free(buf);
+    } else {
+        cxip_send_count(dev->client->sock, dev->num, transfer_count);
+    }
+
+    return true;
 }
 
 static void clear_dev_state(struct dev *dev)
@@ -733,8 +752,6 @@ static void clear_dev_state(struct dev *dev)
 
     dev->client = NULL;
     dev->solicited = false;
-    dev->cmd = 0x00;
-    dev->count = 0;
 }
 
 static struct dev *find_dev_by_num(struct state *state, uint16_t num)

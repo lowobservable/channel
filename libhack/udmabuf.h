@@ -2,23 +2,31 @@
 #define __UDMABUF_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
+
+struct udmabuf_region {
+    size_t offset;
+    size_t size;
+    bool free;
+    struct udmabuf_region *next;
+};
 
 struct udmabuf {
     int fd;
     void *buf;
     uintptr_t addr;
     size_t size;
+    struct udmabuf_region *small_pool;
+    struct udmabuf_region *large_pool;
 };
 
 int udmabuf_open(struct udmabuf *udmabuf, char *name);
 
 int udmabuf_close(struct udmabuf *udmabuf);
 
-void udmabuf_clear(struct udmabuf *udmabuf, uint8_t value);
+void *udmabuf_alloc(struct udmabuf *udmabuf, size_t size, uintptr_t *addr);
 
-size_t udmabuf_copy_to_dma(struct udmabuf *udmabuf, void *buf, size_t count);
-
-size_t udmabuf_copy_from_dma(struct udmabuf *udmabuf, void *buf, size_t count);
+void udmabuf_free(struct udmabuf *udmabuf, void *buf);
 
 #endif

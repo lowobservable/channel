@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <libgen.h>
 #include <glob.h>
+#include <assert.h>
 
 #include <udmabuf.h>
 
@@ -65,6 +66,10 @@ int chan_out_open(struct chan_out *out, bool ignore_state)
         close(out->uio_fd);
 
         return CHAN_ERR_UDMABUF;
+    }
+
+    for (int addr = 0; addr <= 0xff; addr++) {
+        out->devs[addr].completion_pending = false;
     }
 
     if (chan_out_is_enabled(out) && !ignore_state) {
@@ -231,6 +236,12 @@ int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flag
         return CHAN_ERR_ARGS;
     }
 
+    struct chan_out_dev *dev = &out->devs[addr];
+
+    if (dev->completion_pending) {
+        return CHAN_ERR_COMPLETION_PENDING;
+    }
+
     // TODO: This would not apply if a skip flag is implemented.
     if (CHAN_OUT_IS_SEND_CMD(cmd) && count > 0 && buf == NULL) {
         return CHAN_ERR_ARGS;
@@ -238,10 +249,6 @@ int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flag
 
     if (count > UINT16_MAX) {
         return CHAN_ERR_ARGS;
-    }
-
-    if (count > out->udmabuf.size) {
-        return CHAN_ERR_DMA_SIZE;
     }
 
     if (!chan_out_is_enabled(out)) {
@@ -262,12 +269,23 @@ int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flag
         return CHAN_ERR_STATUS_PENDING;
     }
 
-    if (CHAN_OUT_IS_SEND_CMD(cmd) && buf != NULL) {
-        udmabuf_copy_to_dma(&out->udmabuf, buf, count);
+    dev->dma_buf = NULL;
+    dev->dma_buf_addr = out->udmabuf.addr; // TODO: it would probably be safer to send this to some reserved address?
+
+    if (count > 0) {
+        if ((dev->dma_buf = udmabuf_alloc(&out->udmabuf, count, &dev->dma_buf_addr)) == NULL) {
+            return CHAN_ERR_DMA_SIZE;
+        }
+
+        if (CHAN_OUT_IS_SEND_CMD(cmd) && buf != NULL) {
+            memcpy(dev->dma_buf, buf, count);
+        }
     }
 
     out->regs[REG_DEVICE(addr, 2)] = (((uint16_t) count) << 16) | (flags << 8) | cmd;
-    out->regs[REG_DEVICE(addr, 3)] = out->udmabuf.addr;
+    out->regs[REG_DEVICE(addr, 3)] = dev->dma_buf_addr;
+
+    // Takeoff...
     out->regs[REG_DEVICE(addr, 1)] = 0x00000001;
 
     while (out->regs[REG_DEVICE(addr, 1)] & 0x00000001) {
@@ -277,6 +295,8 @@ int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flag
     uint8_t condition_code = (out->regs[REG_DEVICE(addr, 1)] & 0x000000f0) >> 4;
 
     if (condition_code != 0) {
+        udmabuf_free(&out->udmabuf, dev->dma_buf);
+
         switch (condition_code) {
             case 0x01: // XXX - Device Disabled
                 return CHAN_ERR_DEVICE_STATE;
@@ -298,30 +318,49 @@ int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flag
         }
     }
 
+    dev->cmd = cmd;
+    dev->count = count;
+
+    dev->completion_pending = true;
+
     return 0;
 }
 
-ssize_t chan_out_complete(struct chan_out *out, uint8_t addr, uint8_t cmd, void *buf, size_t count)
+ssize_t chan_out_complete(struct chan_out *out, uint8_t addr, void *buf, size_t buf_size)
 {
     if (out == NULL) {
         return CHAN_ERR_ARGS;
     }
 
-    // TODO: This would not apply if a skip flag is implemented.
-    if (CHAN_OUT_IS_RECV_CMD(cmd) && count > 0 && buf == NULL) {
-        return CHAN_ERR_ARGS;
+    struct chan_out_dev *dev = &out->devs[addr];
+
+    if (!dev->completion_pending) {
+        return CHAN_ERR_COMPLETION_PENDING;
     }
 
-    if (count > out->udmabuf.size) {
-        return CHAN_ERR_DMA_SIZE;
+    // TODO: This would not apply if a skip flag is implemented.
+    if (CHAN_OUT_IS_RECV_CMD(dev->cmd)) {
+        if (buf_size != dev->count) {
+            return CHAN_ERR_ARGS;
+        }
+
+        if (buf_size > 0 && buf == NULL) {
+            return CHAN_ERR_ARGS;
+        }
     }
 
     size_t residual_count = (out->regs[REG_DEVICE(addr, 2)] & 0xffff0000) >> 16;
-    size_t transfer_count = count - residual_count;
+    size_t transfer_count = dev->count - residual_count;
 
-    if (CHAN_OUT_IS_RECV_CMD(cmd) && buf != NULL) {
-        udmabuf_copy_from_dma(&out->udmabuf, buf, transfer_count);
+    if (CHAN_OUT_IS_RECV_CMD(dev->cmd) && transfer_count > 0) {
+        memcpy(buf, dev->dma_buf, transfer_count);
     }
+
+    if (dev->dma_buf != NULL) {
+        udmabuf_free(&out->udmabuf, dev->dma_buf);
+    }
+
+    dev->completion_pending = false;
 
     return transfer_count;
 }

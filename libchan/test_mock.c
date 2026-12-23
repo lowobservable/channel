@@ -15,7 +15,6 @@
 
 #include "mock_cu.h"
 
-#define REG_CHANNEL(R) (R)
 #define REG_DEVICE(D, R) (0x400 | ((D) << 2) | (R))
 
 static bool test_unsolicited_status_device_disabled(struct chan_out *out, struct mock_cu *mock_cu);
@@ -31,6 +30,7 @@ static bool test_exec_write_command(char *case_name, struct chan_out *out, uint1
 static bool test_command_chaining(struct chan_out *out, struct mock_cu *mock_cu);
 static bool test_interrupt(struct chan_out *out, struct mock_cu *mock_cu);
 
+static void udmabuf_clear(struct udmabuf *udmabuf);
 static void buf_arrange(uint8_t *buf, size_t count);
 static bool buf_assert(uint8_t *buf, size_t count);
 
@@ -369,7 +369,7 @@ static bool test_exec_read_command(char *case_name, struct chan_out *out, uint16
 {
     printf("TEST: test_exec_read_command_%s\n", case_name);
 
-    udmabuf_clear(&out->udmabuf, 0);
+    udmabuf_clear(&out->udmabuf);
 
     mock_cu_arrange(mock_cu, false, false, false, mock_cu_limit);
 
@@ -413,7 +413,7 @@ static bool test_exec_write_command(char *case_name, struct chan_out *out, uint1
 {
     printf("TEST: test_exec_write_command_%s\n", case_name);
 
-    udmabuf_clear(&out->udmabuf, 0);
+    udmabuf_clear(&out->udmabuf);
 
     mock_cu_arrange(mock_cu, false, false, false, mock_cu_limit);
 
@@ -453,7 +453,7 @@ static bool test_command_chaining(struct chan_out *out, struct mock_cu *mock_cu)
 {
     printf("TEST: test_command_chaining\n");
 
-    udmabuf_clear(&out->udmabuf, 0);
+    udmabuf_clear(&out->udmabuf);
 
     mock_cu_arrange(mock_cu, false, false, false, 6);
 
@@ -550,6 +550,11 @@ static bool test_interrupt(struct chan_out *out, struct mock_cu *mock_cu)
     printf("PASS\n");
 
     return true;
+}
+
+static void udmabuf_clear(struct udmabuf *udmabuf)
+{
+    memset(udmabuf->buf, 0, udmabuf->size);
 }
 
 static void buf_arrange(uint8_t *buf, size_t count)

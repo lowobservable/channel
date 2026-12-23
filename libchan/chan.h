@@ -41,6 +41,15 @@
 #define CHAN_ERR_EXEC_DATA      -13     // Unexpected data
 #define CHAN_ERR_UIO            -14
 #define CHAN_ERR_UDMABUF        -15
+#define CHAN_ERR_COMPLETION_PENDING -16
+
+struct chan_out_dev {
+    bool completion_pending;
+    void *dma_buf;
+    uintptr_t dma_buf_addr;
+    uint8_t cmd;
+    size_t count;
+};
 
 struct chan_out {
     int uio_fd;
@@ -48,6 +57,7 @@ struct chan_out {
     volatile uint32_t *regs;
     uint32_t interrupt_count;
     struct udmabuf udmabuf;
+    struct chan_out_dev devs[256];
 };
 
 int chan_out_open(struct chan_out *out, bool ignore_state);
@@ -66,7 +76,7 @@ int chan_out_test(struct chan_out *out, uint8_t addr, uint8_t *status);
 
 int chan_out_start(struct chan_out *out, uint8_t addr, uint8_t cmd, uint8_t flags, void *buf, size_t count);
 
-ssize_t chan_out_complete(struct chan_out *out, uint8_t addr, uint8_t cmd, void *buf, size_t count);
+ssize_t chan_out_complete(struct chan_out *out, uint8_t addr, void *buf, size_t buf_size);
 
 int chan_out_wrap_test(struct chan_out *out, uint32_t driver, uint32_t *receiver);
 
