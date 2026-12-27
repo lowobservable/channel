@@ -1,8 +1,7 @@
 #include <stdlib.h>
 
 #include "hercules.h"
-
-#include <cxip_protocol.h>
+#include "cxip_protocol.h"
 
 #define CXIP_HOST "10.83.5.62"
 #define CXIP_PORT 3174
@@ -17,98 +16,116 @@
 #define CXIP_LOG_TRACE(...)
 #endif
 
-struct cxip {
+struct cxip_dev {
+    struct cxip_server *server;
     uint16_t dev_num;
-    int sock;
-    TID tid;
-    uint8_t msg_buf[MSG_BUF_SIZE];
-    size_t msg_buf_len;
-    HLOCK msg_lock;
-    bool msg_ready;
-    COND msg_cond1;
-    COND msg_cond2;
     bool error_sense_pending;
+
+    COND msg_cond;
 };
 
+struct cxip_server {
+    char name[50]; // Server IP address and port, for now
+    struct sockaddr_in addr;
+
+    int sock;
+    TID tid;
+    HLOCK send_lock;
+
+    HLOCK msg_lock;
+    uint8_t msg_buf[MSG_BUF_SIZE];
+    size_t msg_buf_len;
+    uint16_t msg_dev_num; // CXIP device number
+    bool msg_waiting;
+    COND msg_cond;
+};
+
+static struct cxip_server *cxip_connect(struct sockaddr_in *addr, DEVBLK *dev);
+static void cxip_disconnect(struct cxip_server *server);
 static void *cxip_worker(void *arg);
-static ssize_t cxip_get_msg(struct cxip *cxip, void *msg, size_t msg_size);
+static void handle_cxip_msg(DEVBLK *dev, uint8_t *msg, size_t msg_len);
+static void handle_unsolicited_status(DEVBLK *dev, uint8_t status);
+static ssize_t get_cxip_msg(struct cxip_dev *cxip, void *msg, size_t msg_size);
+
+static bool find_dev(struct cxip_server *server, uint16_t dev_num, DEVBLK **dev, struct cxip_dev **cxip);
+static struct cxip_dev *try_cast_cxip(DEVBLK *dev);
+
+static int cxip_close_device(DEVBLK *dev);
 
 static int cxip_init_handler(DEVBLK *dev, int argc, char **argv)
 {
     UNREFERENCED(argc);
     UNREFERENCED(argv);
 
-    // TODO: do we need to check and handle reinit here?
-
-    if ((dev->dev_data = malloc(sizeof(struct cxip))) == NULL) {
-        return -1;
-    }
-
-    struct cxip *cxip = (struct cxip *) dev->dev_data;
-
-    cxip->dev_num = dev->devnum;
-    cxip->sock = -1;
-
-    if ((cxip->sock = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
-        goto error;
+    // Close existing device if re-initializing.
+    if (dev->dev_data != NULL) {
+        (dev->hnd->close)(dev);
     }
 
     struct sockaddr_in addr;
 
+    memset(&addr, 0, sizeof(struct sockaddr_in));
+
     addr.sin_family = AF_INET;
-    inet_pton(AF_INET, CXIP_HOST, &(addr.sin_addr));
+
+    if (inet_pton(AF_INET, CXIP_HOST, &(addr.sin_addr)) != 1) {
+        CXIP_LOG("%.4X ERROR: Unable to convert IP address: %s\n", dev->devnum, CXIP_HOST);
+        return -1;
+    }
+
     addr.sin_port = htons(CXIP_PORT);
 
-    int result;
+    struct cxip_dev *cxip;
 
-    if ((result = connect(cxip->sock, (struct sockaddr *) &addr, sizeof(addr))) < 0) {
-        CXIP_LOG("ERROR: Unable to connect: %d\n", result);
+    if ((cxip = malloc(sizeof(struct cxip_dev))) == NULL) {
+        return -1;
+    }
+
+    cxip->server = NULL;
+    cxip->dev_num = dev->devnum;
+    cxip->error_sense_pending = false;
+
+    hthread_cond_init(&cxip->msg_cond);
+
+    dev->dev_data = cxip;
+    dev->fd = 100; // Dummy value to ensure close handler is called
+
+    if ((cxip->server = cxip_connect(&addr, dev)) == NULL) {
         goto error;
     }
 
-    CXIP_LOG("Connected\n");
+    hthread_mutex_lock(&cxip->server->send_lock);
+    bool result = cxip_send_open(cxip->server->sock, cxip->dev_num);
+    hthread_mutex_unlock(&cxip->server->send_lock);
 
-    cxip->msg_buf_len = 0;
-    cxip->msg_ready = false;
-
-    hthread_mutex_init(&cxip->msg_lock, NULL);
-    hthread_cond_init(&cxip->msg_cond1);
-    hthread_cond_init(&cxip->msg_cond2);
-
-    if ((result = create_thread(&cxip->tid, JOINABLE, cxip_worker, dev, "cxip_worker")) != 0) {
-        CXIP_LOG("ERROR: Unable to create worker thread: %d\n", result);
-        goto error;
-    }
-
-    // Need to delay opening the device until the worker thread has been
-    // started.
-    if (!cxip_send_open(cxip->sock, cxip->dev_num)) {
-        CXIP_LOG("ERROR: Unable to send open message\n");
+    if (!result) {
+        CXIP_LOG("%.4X ERROR: Unable to send open message\n", dev->devnum);
         goto error;
     }
 
     uint8_t msg[MSG_BUF_SIZE];
 
-    ssize_t msg_len = cxip_get_msg(cxip, msg, sizeof(msg));
+    ssize_t msg_len = get_cxip_msg(cxip, msg, sizeof(msg));
 
-    if (!cxip_decode_ack(msg, msg_len)) {
-        // TODO: try reading this as an error message...
-
-        CXIP_LOG("ERROR: Something went wrong opening device\n");
+    if (!cxip_decode_ack(msg, msg_len, NULL)) {
+        CXIP_LOG("%.4X ERROR: Something went wrong opening device\n", dev->devnum);
         goto error;
     }
 
-    CXIP_LOG("Ready\n");
+    CXIP_LOG("%.4X CXIP device %.4X on %s opened\n", dev->devnum, cxip->dev_num, cxip->server->name);
 
     return 0;
 
 error:
-    if (cxip->sock != -1) {
-        close(cxip->sock);
-    }
+    if (cxip->server != NULL) {
+        cxip_close_device(dev);
+    } else {
+        hthread_cond_destroy(&cxip->msg_cond);
 
-    free(dev->dev_data);
-    dev->dev_data = NULL;
+        dev->dev_data = NULL;
+
+        free(cxip);
+    }
 
     return -1;
 }
@@ -119,23 +136,56 @@ static int cxip_close_device(DEVBLK *dev)
         return 0;
     }
 
-    struct cxip *cxip = (struct cxip *) dev->dev_data;
+    struct cxip_dev *cxip = (struct cxip_dev *) dev->dev_data;
+    struct cxip_server *server = cxip->server;
 
-    if (cxip->sock != -1) {
-        CXIP_LOG("Disconnected\n");
+    hthread_mutex_lock(&server->send_lock);
+    bool result = cxip_send_close(server->sock, cxip->dev_num);
+    hthread_mutex_unlock(&server->send_lock);
 
-        close(cxip->sock);
+    if (result) {
+        uint8_t msg[MSG_BUF_SIZE];
+
+        ssize_t msg_len = get_cxip_msg(cxip, msg, sizeof(msg));
+
+        if (cxip_decode_ack(msg, msg_len, NULL)) {
+            CXIP_LOG("%.4X CXIP device %.4X on %s closed\n", dev->devnum, cxip->dev_num, server->name);
+        } else {
+            CXIP_LOG("%.4X ERROR: Something went wrong closing device\n", dev->devnum);
+        }
+    } else {
+        CXIP_LOG("%.4X ERROR: Unable to send close message\n", dev->devnum);
     }
 
-    // TODO: What about the worker thread? Is it interrupted by closing the
-    // socket, if so we could join now to ensure it is complete.
+    hthread_cond_destroy(&cxip->msg_cond);
 
-    hthread_cond_destroy(&cxip->msg_cond1);
-    hthread_cond_destroy(&cxip->msg_cond2);
-    hthread_mutex_destroy(&cxip->msg_lock);
-
-    free(dev->dev_data);
     dev->dev_data = NULL;
+
+    free(cxip);
+
+    bool is_last_server_dev = true;
+
+    // NOTE: I would have thought some locking of the device list would be
+    // required before traversing but this does not appear to be necessary
+    // looking at the Hercules source.
+    for (DEVBLK *other_dev = sysblk.firstdev; other_dev != NULL; other_dev = other_dev->nextdev) {
+        if (other_dev == dev) {
+            continue;
+        }
+
+        if ((cxip = try_cast_cxip(other_dev)) == NULL) {
+            continue;
+        }
+
+        if (cxip->server == server) {
+            is_last_server_dev = false;
+            break;
+        }
+    }
+
+    if (is_last_server_dev) {
+        cxip_disconnect(server);
+    }
 
     return 0;
 }
@@ -150,13 +200,12 @@ static void cxip_query_device(DEVBLK *dev, char **devclass, int buflen, char *bu
 
 static void cxip_execute_ccw(DEVBLK *dev, BYTE code, BYTE flags, BYTE chained, U32 count, BYTE prevcode, int ccwseq, BYTE *iobuf, BYTE *more, BYTE *unitstat, U32 *residual)
 {
-    UNREFERENCED(chained);
     UNREFERENCED(prevcode);
     UNREFERENCED(ccwseq);
 
-    struct cxip *cxip = (struct cxip *) dev->dev_data;
+    struct cxip_dev *cxip = (struct cxip_dev *) dev->dev_data;
 
-    CXIP_LOG("Starting cmd %.2X, count %u\n", code, count);
+    CXIP_LOG("%.4X Starting cmd %.2X, count %u\n", dev->devnum, code, count);
 
     *residual = count;
     *more = 0;
@@ -164,7 +213,7 @@ static void cxip_execute_ccw(DEVBLK *dev, BYTE code, BYTE flags, BYTE chained, U
     uint16_t transfer_count = 0;
 
     if (cxip->error_sense_pending && code == 0x04) {
-        CXIP_LOG("Returning pending error sense data\n");
+        CXIP_LOG("%.4X Returning pending error sense data\n", dev->devnum);
 
         transfer_count = MIN(dev->numsense, count);
 
@@ -194,29 +243,33 @@ static void cxip_execute_ccw(DEVBLK *dev, BYTE code, BYTE flags, BYTE chained, U
         cxip_flags |= 0x02;
     }
 
-    if (!cxip_send_start(cxip->sock, cxip->dev_num, code, cxip_flags, is_send_cmd ? iobuf : NULL, count)) {
-        CXIP_LOG("ERROR: Unable to send start message\n");
+    hthread_mutex_lock(&cxip->server->send_lock);
+    bool result = cxip_send_start(cxip->server->sock, cxip->dev_num, code, cxip_flags, is_send_cmd ? iobuf : NULL, count);
+    hthread_mutex_unlock(&cxip->server->send_lock);
+
+    if (!result) {
+        CXIP_LOG("%.4X ERROR: Unable to send start message\n", dev->devnum);
         goto error;
     }
 
     uint8_t msg[MSG_BUF_SIZE];
 
-    ssize_t msg_len = cxip_get_msg(cxip, msg, sizeof(msg));
+    ssize_t msg_len = get_cxip_msg(cxip, msg, sizeof(msg));
 
     if (msg_len < 0) {
-        // TODO: This would be an "error" getting a message.
-        CXIP_LOG("ERROR: Unable to get message\n");
+        // TODO: This would be a message size greater than buffer size...
+        CXIP_LOG("%.4X ERROR: Unable to get message\n", dev->devnum);
         goto error;
     }
 
-    if (!cxip_decode_ack(msg, msg_len)) {
+    if (!cxip_decode_ack(msg, msg_len, NULL)) {
         uint8_t error_num;
         char error_text[101];
 
-        if (cxip_decode_error(msg, msg_len, &error_num, error_text, sizeof(error_text))) {
+        if (cxip_decode_error(msg, msg_len, NULL, &error_num, error_text, sizeof(error_text))) {
             // TODO: Some of these need to be handled differently...
             if (error_num == 6) {
-                CXIP_LOG("Start rejected, device busy\n");
+                CXIP_LOG("%.4X Start rejected, device busy\n", dev->devnum);
 
                 *unitstat = CSW_BUSY;
                 return;
@@ -225,14 +278,14 @@ static void cxip_execute_ccw(DEVBLK *dev, BYTE code, BYTE flags, BYTE chained, U
             bool has_text = strlen(error_text) > 0;
 
             if (error_num == 0) {
-                CXIP_LOG("ERROR: %s\n", has_text ? error_text : "Unknown error");
+                CXIP_LOG("%.4X ERROR: %s\n", dev->devnum, has_text ? error_text : "Unknown error");
             } else if (has_text) {
-                CXIP_LOG("ERROR: %s (%d)\n", error_text, error_num);
+                CXIP_LOG("%.4X ERROR: %s (%d)\n", dev->devnum, error_text, error_num);
             } else {
-                CXIP_LOG("ERROR: %d\n", error_num);
+                CXIP_LOG("%.4X ERROR: %d\n", dev->devnum, error_num);
             }
         } else {
-            CXIP_LOG("ERROR: Invalid or unexpected message\n");
+            CXIP_LOG("%.4X ERROR: Invalid or unexpected message\n", dev->devnum);
         }
 
         goto error;
@@ -242,11 +295,11 @@ static void cxip_execute_ccw(DEVBLK *dev, BYTE code, BYTE flags, BYTE chained, U
     bool done = false;
 
     do {
-        msg_len = cxip_get_msg(cxip, msg, sizeof(msg));
+        msg_len = get_cxip_msg(cxip, msg, sizeof(msg));
 
         if (msg_len < 0) {
             // TODO: This would be an "error" getting a message.
-            CXIP_LOG("ERROR: Unable to get message\n");
+            CXIP_LOG("%.4X ERROR: Unable to get message\n", dev->devnum);
             goto error;
         }
 
@@ -270,7 +323,7 @@ static void cxip_execute_ccw(DEVBLK *dev, BYTE code, BYTE flags, BYTE chained, U
             // NOTE: See libchan chan_exec for assumption.
             done = (status != CSW_CE);
         } else {
-            CXIP_LOG("ERROR: Invalid or unexpected message\n");
+            CXIP_LOG("%.4X ERROR: Invalid or unexpected message\n", dev->devnum);
             goto error;
         }
     } while (!done);
@@ -278,13 +331,13 @@ static void cxip_execute_ccw(DEVBLK *dev, BYTE code, BYTE flags, BYTE chained, U
     *unitstat = cumulative_status;
     *residual -= transfer_count;
 
-    CXIP_LOG("Completed cmd %.2X, status %.2X, transfered %u, residual %u\n", code, *unitstat, transfer_count, *residual);
+    CXIP_LOG("%.4X Completed cmd %.2X, status %.2X, transfered %u, residual %u\n", dev->devnum, code, *unitstat, transfer_count, *residual);
     return;
 
 error:
     // TODO: This may not be applicable to all devices, certainly not all
     // errors.
-    CXIP_LOG("Simulating unit check with intervention required sense\n");
+    CXIP_LOG("%.4X Simulating unit check with intervention required sense\n", dev->devnum);
 
     dev->sense[0] = SENSE_IR;
     dev->numsense = 1;
@@ -356,10 +409,117 @@ HDL_DEVICE_SECTION;
 }
 END_DEVICE_SECTION;
 
-void *cxip_worker(void *arg)
+static struct cxip_server *cxip_connect(struct sockaddr_in *addr, DEVBLK *dev)
 {
-    DEVBLK *dev = (DEVBLK *) arg;
-    struct cxip *cxip = (struct cxip *) dev->dev_data;
+    // NOTE: I would have thought some locking of the device list would be
+    // required before traversing but this does not appear to be necessary
+    // looking at the Hercules source.
+    for (DEVBLK *other_dev = sysblk.firstdev; other_dev != NULL; other_dev = other_dev->nextdev) {
+        if (other_dev == dev) {
+            continue;
+        }
+
+        struct cxip_dev *cxip;
+
+        if ((cxip = try_cast_cxip(other_dev)) == NULL) {
+            continue;
+        }
+
+        if (memcmp(&cxip->server->addr, addr, sizeof(struct sockaddr_in)) == 0) {
+            CXIP_LOG("%.4X Using existing CXIP server connection\n", dev->devnum);
+            return cxip->server;
+        }
+    }
+
+    CXIP_LOG("%.4X Starting new CXIP server connection...\n", dev->devnum);
+
+    struct cxip_server *server;
+
+    if ((server = malloc(sizeof(struct cxip_server))) == NULL) {
+        return NULL;
+    }
+
+    char server_ip_address[INET_ADDRSTRLEN];
+
+    if (inet_ntop(AF_INET, &addr->sin_addr, server_ip_address, sizeof(server_ip_address)) == NULL) {
+        free(server);
+        return NULL;
+    }
+
+    snprintf(server->name, 50, "%s:%d", server_ip_address, ntohs(addr->sin_port));
+
+    memcpy(&server->addr, addr, sizeof(struct sockaddr_in));
+
+    if ((server->sock = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
+        free(server);
+        return NULL;
+    }
+
+    int result;
+
+    if ((result = connect(server->sock, (struct sockaddr *) addr, sizeof(struct sockaddr_in))) < 0) {
+        CXIP_LOG("ERROR: Unable to connect: %d\n", result);
+
+        close(server->sock);
+
+        free(server);
+        return NULL;
+    }
+
+    CXIP_LOG_TRACE("Connected\n");
+
+    hthread_mutex_init(&server->send_lock, NULL);
+    hthread_mutex_init(&server->msg_lock, NULL);
+
+    server->msg_buf_len = 0;
+    server->msg_waiting = false;
+
+    hthread_cond_init(&server->msg_cond);
+
+    if ((result = create_thread(&server->tid, JOINABLE, cxip_worker, server, "cxip_worker")) != 0) {
+        CXIP_LOG("ERROR: Unable to create worker thread: %d\n", result);
+
+        close(server->sock);
+
+        hthread_mutex_destroy(&server->send_lock);
+        hthread_mutex_destroy(&server->msg_lock);
+
+        hthread_cond_destroy(&server->msg_cond);
+
+        free(server);
+        return NULL;
+    }
+
+    return server;
+}
+
+static void cxip_disconnect(struct cxip_server *server)
+{
+    CXIP_LOG_TRACE("Disconnecting...\n");
+
+    shutdown(server->sock, SHUT_RDWR);
+
+    CXIP_LOG_TRACE("Waiting for worker thread to finish...\n");
+
+    join_thread(server->tid, NULL);
+
+    CXIP_LOG_TRACE("Worker thread finished\n");
+
+    close(server->sock);
+
+    hthread_mutex_destroy(&server->send_lock);
+    hthread_mutex_destroy(&server->msg_lock);
+
+    hthread_cond_destroy(&server->msg_cond);
+
+    free(server);
+
+    CXIP_LOG_TRACE("Disconnected\n");
+}
+
+static void *cxip_worker(void *arg)
+{
+    struct cxip_server *server = (struct cxip_server *) arg;
 
     CXIP_LOG("[Worker] Thread started\n");
 
@@ -369,31 +529,35 @@ void *cxip_worker(void *arg)
         uint8_t buf[1024];
         ssize_t result;
 
-        if ((result = read(cxip->sock, buf, sizeof(buf))) <= 0) {
+        // TODO: we shouldn't attempt to read more than the remaining buffer...
+
+        if ((result = read(server->sock, buf, sizeof(buf))) <= 0) {
             CXIP_LOG("[Worker] Read result = %zd, errno = %d\n", result, errno);
             break;
         }
 
-        hthread_mutex_lock(&cxip->msg_lock);
+        hthread_mutex_lock(&server->msg_lock);
 
         CXIP_LOG_TRACE("[Worker] Read %zd bytes\n", result);
 
         // Append the new bytes.
-        memcpy(cxip->msg_buf + cxip->msg_buf_len, buf, result);
+        memcpy(server->msg_buf + server->msg_buf_len, buf, result);
 
-        cxip->msg_buf_len += result;
+        server->msg_buf_len += result;
 
-        CXIP_LOG_TRACE("[Worker] Have %zu bytes\n", cxip->msg_buf_len);
+        CXIP_LOG_TRACE("[Worker] Have %zu bytes\n", server->msg_buf_len);
 
-        // Process complete messages.
+        // Process messages.
         while (true) {
             uint8_t *msg;
+            uint8_t msg_type;
+            uint16_t dev_num;
 
-            ssize_t msg_len = cxip_decode_msg(cxip->msg_buf, cxip->msg_buf_len, &msg);
+            ssize_t msg_len = cxip_decode_msg(server->msg_buf, server->msg_buf_len, &msg, &msg_type, &dev_num);
 
             if (msg_len < 0) {
                 // TODO: How to communicate this error and disable the device?
-                CXIP_LOG("[Worker] Invalid message\n");
+                CXIP_LOG("[Worker] Invalid message, shutting down...\n");
 
                 stop = true;
                 break;
@@ -404,103 +568,168 @@ void *cxip_worker(void *arg)
                 break;
             }
 
-            CXIP_LOG_TRACE("[Worker] Have complete %zu byte message (type = %.2x)\n", msg_len, msg[0]);
+            DEVBLK *dev;
 
-            uint16_t dev_num;
-            uint8_t status;
-            bool solicited;
-
-            if (cxip_decode_status(msg, msg_len, &dev_num, &status, &solicited) && !solicited) {
-                ASSERT(dev_num == cxip->dev_num);
-
-                CXIP_LOG("[Worker] Unsolicited status %.2X\n", status);
-
-                int result;
-                int attempt = 1;
-
-                while (true) {
-                    result = device_attention(dev, status);
-
-                    if (result != 1 || attempt >= 5) {
-                        break;
-                    }
-
-                    CXIP_LOG("WARN: Hercules device is busy or pending, will retry\n");
-
-                    USLEEP(attempt * 1000);
-
-                    attempt++;
-                }
-
-                if (result == 1) {
-                    CXIP_LOG("ERROR: Hercules device is still busy or pending after %d attempts\n", attempt);
-                } else if (result == 3) {
-                    CXIP_LOG("ERROR: Hercules subchannel not valid or not enabled\n");
-                }
-            } else {
-                cxip->msg_ready = true;
-
-                // TODO: I shouldn't be writing multi-threaded C code, we are
-                // trying to yield to execute CCW or other function here.
-                hthread_mutex_unlock(&cxip->msg_lock);
-                hthread_cond_signal(&cxip->msg_cond1);
-
-                hthread_mutex_lock(&cxip->msg_lock);
-
-                while (cxip->msg_ready) {
-                    CXIP_LOG_TRACE("[Worker] Waiting for message to be read...\n");
-
-                    hthread_cond_wait(&cxip->msg_cond2, &cxip->msg_lock);
-                }
+            if (!find_dev(server, dev_num, &dev, NULL)) {
+                CXIP_LOG("[Worker] Unable to locate Hercules device for CXIP device %.4X\n", dev_num);
+                continue;
             }
+
+            CXIP_LOG_TRACE("[Worker] Complete %.2x message for device %.4X (%zu bytes)\n", msg_type, dev->devnum, msg_len);
+
+            handle_cxip_msg(dev, msg, msg_len);
 
             // Move to the next message.
             CXIP_LOG_TRACE("[Worker] Message read, moving to the next message\n");
 
-            cxip->msg_buf_len -= (3 + msg_len);
+            server->msg_buf_len -= (3 + msg_len);
 
-            memmove(cxip->msg_buf, cxip->msg_buf + 3 + msg_len, cxip->msg_buf_len);
+            memmove(server->msg_buf, server->msg_buf + 3 + msg_len, server->msg_buf_len);
 
-            CXIP_LOG_TRACE("[Worker] Have %zu bytes\n", cxip->msg_buf_len);
+            CXIP_LOG_TRACE("[Worker] Have %zu bytes\n", server->msg_buf_len);
         }
 
-        hthread_mutex_unlock(&cxip->msg_lock);
+        hthread_mutex_unlock(&server->msg_lock);
     }
 
-    // TODO: How to notify any execute CCW functions waiting?
+    // TODO: Notify any get_cxip_msg waiters that we have shutdown.
 
-    CXIP_LOG("[Worker] Thread done\n");
+    CXIP_LOG("[Worker] Thread finished\n");
 
     return NULL;
 }
 
-ssize_t cxip_get_msg(struct cxip *cxip, void *msg, size_t msg_size)
+static void handle_cxip_msg(DEVBLK *dev, uint8_t *msg, size_t msg_len)
 {
-    hthread_mutex_lock(&cxip->msg_lock);
+    uint8_t status;
+    bool solicited;
 
-    while (!cxip->msg_ready) {
-        hthread_cond_wait(&cxip->msg_cond1, &cxip->msg_lock);
+    if (cxip_decode_status(msg, msg_len, NULL, &status, &solicited) && !solicited) {
+        handle_unsolicited_status(dev, status);
+        return;
     }
 
-    size_t len = (cxip->msg_buf[1] << 8) | cxip->msg_buf[2];
+    struct cxip_dev *cxip = (struct cxip_dev *) dev->dev_data;
+    struct cxip_server *server = cxip->server;
+
+    server->msg_dev_num = cxip->dev_num;
+    server->msg_waiting = true;
+
+    hthread_cond_signal(&cxip->msg_cond);
+    hthread_mutex_unlock(&server->msg_lock);
+
+    hthread_mutex_lock(&server->msg_lock);
+
+    while (server->msg_waiting) {
+        CXIP_LOG_TRACE("%.4X Waiting for message to be read...\n", dev->devnum);
+
+        hthread_cond_wait(&server->msg_cond, &server->msg_lock);
+    }
+}
+
+static void handle_unsolicited_status(DEVBLK *dev, uint8_t status)
+{
+    CXIP_LOG("%.4X Unsolicited status %.2x\n", dev->devnum, status);
+
+    int result;
+    int attempt = 1;
+
+    while (true) {
+        result = device_attention(dev, status);
+
+        if (result != 1 || attempt >= 5) {
+            break;
+        }
+
+        CXIP_LOG("%.4X WARN: Hercules device is busy or pending, will retry\n", dev->devnum);
+
+        USLEEP(attempt * 1000);
+
+        attempt++;
+    }
+
+    if (result == 1) {
+        CXIP_LOG("%.4X ERROR: Hercules device is still busy or pending after %d attempts\n", dev->devnum, attempt);
+    } else if (result == 3) {
+        CXIP_LOG("%.4X ERROR: Hercules subchannel not valid or not enabled\n", dev->devnum);
+    }
+}
+
+static ssize_t get_cxip_msg(struct cxip_dev *cxip, void *msg, size_t msg_size)
+{
+    struct cxip_server *server = cxip->server;
+
+    hthread_mutex_lock(&server->msg_lock);
+
+    while (!server->msg_waiting || server->msg_dev_num != cxip->dev_num) {
+        hthread_cond_wait(&cxip->msg_cond, &server->msg_lock);
+    }
+
+    size_t len = (server->msg_buf[1] << 8) | server->msg_buf[2];
 
     CXIP_LOG_TRACE("Got %zu byte message\n", len);
 
     ssize_t result;
 
     if (len <= msg_size) {
-        memcpy(msg, cxip->msg_buf + 3, len);
+        memcpy(msg, server->msg_buf + 3, len);
 
         result = len;
     } else {
         result = -1;
     }
 
-    cxip->msg_ready = false;
+    server->msg_waiting = false;
 
-    hthread_mutex_unlock(&cxip->msg_lock);
-
-    hthread_cond_signal(&cxip->msg_cond2);
+    hthread_cond_signal(&server->msg_cond);
+    hthread_mutex_unlock(&server->msg_lock);
 
     return result;
+}
+
+static bool find_dev(struct cxip_server *server, uint16_t dev_num, DEVBLK **dev, struct cxip_dev **cxip)
+{
+    // Devices need to be located by their CXIP device number, not Hercules
+    // devnum.
+    //
+    // TODO: Add a fast lookup by CXIP device number to avoid traversing the
+    // device list each time.
+    for (DEVBLK *x = sysblk.firstdev; x != NULL; x = x->nextdev) {
+        struct cxip_dev *y;
+
+        if ((y = try_cast_cxip(x)) == NULL) {
+            continue;
+        }
+
+        if (y->server == server && y->dev_num == dev_num) {
+            if (dev != NULL) {
+                *dev = x;
+            }
+
+            if (cxip != NULL) {
+                *cxip = y;
+            }
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static struct cxip_dev *try_cast_cxip(DEVBLK *dev)
+{
+    if (!dev->allocated) {
+        return NULL;
+    }
+
+    if (strcmp(dev->typname, "CXIP") != 0) {
+        return NULL;
+    }
+
+    if (dev->dev_data == NULL) {
+        return NULL;
+    }
+
+    return (struct cxip_dev *) dev->dev_data;
 }

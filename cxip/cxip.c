@@ -511,7 +511,7 @@ static bool handle_client_data(struct client *client, struct state *state)
     while (true) {
         uint8_t *msg;
 
-        ssize_t msg_len = cxip_decode_msg(client->msg_buf, client->msg_buf_len, &msg);
+        ssize_t msg_len = cxip_decode_msg(client->msg_buf, client->msg_buf_len, &msg, NULL, NULL);
 
         if (msg_len < 0) {
             printf("WARN: Client %s sent invalid message, closing connection\n", client->name);
@@ -559,12 +559,12 @@ static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, stru
 
         if (dev == NULL) {
             printf("WARN: Device %.4X is not defined\n", dev_num);
-            return cxip_send_error(client->sock, 0, "Device not defined");
+            return cxip_send_error(client->sock, dev_num, 0, "Device not defined");
         }
 
         if (dev->client != NULL) {
             printf("WARN: Device %.4X already open\n", dev_num);
-            return cxip_send_error(client->sock, 0, "Device already open");
+            return cxip_send_error(client->sock, dev_num, 0, "Device already open");
         }
 
         chan_out_dev_config(&dev->chan->out, dev->addr, true);
@@ -575,18 +575,18 @@ static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, stru
 
         dev->client = client;
 
-        return cxip_send_ack(client->sock);
+        return cxip_send_ack(client->sock, dev->num);
     } else if (cxip_decode_close(msg, msg_len, &dev_num)) {
         struct dev *dev = find_dev_by_num(state, dev_num);
 
         if (dev == NULL) {
             printf("WARN: Device %.4X is not defined\n", dev_num);
-            return cxip_send_error(client->sock, 0, "Device not defined");
+            return cxip_send_error(client->sock, dev_num, 0, "Device not defined");
         }
 
         if (dev->client != client) {
             printf("WARN: Device %.4X not open\n", dev_num);
-            return cxip_send_error(client->sock, 0, "Device not open");
+            return cxip_send_error(client->sock, dev_num, 0, "Device not open");
         }
 
         chan_out_dev_config(&dev->chan->out, dev->addr, false);
@@ -595,7 +595,7 @@ static bool handle_msg(struct client *client, uint8_t *msg, size_t msg_len, stru
 
         clear_dev_state(dev);
 
-        return cxip_send_ack(client->sock);
+        return cxip_send_ack(client->sock, dev->num);
     } else {
         printf("ERROR: Invalid message\n");
         return close_client(client, state);
@@ -620,12 +620,12 @@ static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len
 
     if (dev == NULL) {
         printf("WARN: Device %.4X is not defined\n", dev_num);
-        return cxip_send_error(client->sock, 0, "Device not defined");
+        return cxip_send_error(client->sock, dev_num, 0, "Device not defined");
     }
 
     if (dev->client != client) {
         printf("WARN: Device %.4X not open\n", dev_num);
-        return cxip_send_error(client->sock, 0, "Device not open");
+        return cxip_send_error(client->sock, dev_num, 0, "Device not open");
     }
 
     // Determine if the command will result in data being received from the
@@ -655,12 +655,12 @@ static bool handle_start_msg(struct client *client, uint8_t *msg, size_t msg_len
         return false;
     } else if (start_result < -1) {
         printf(" [Error %d]\n", start_result);
-        return cxip_send_error(client->sock, start_result * (-1), "Start error");
+        return cxip_send_error(client->sock, dev->num, start_result * (-1), "Start error");
     }
 
     printf("\n");
 
-    if (!cxip_send_ack(client->sock)) {
+    if (!cxip_send_ack(client->sock, dev->num)) {
         return false;
     }
 

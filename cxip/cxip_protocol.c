@@ -10,7 +10,7 @@
 
 static bool send_msg(int sock, void *msg, size_t msg_len, void *rest, size_t rest_len);
 
-ssize_t cxip_decode_msg(void *buf, size_t buf_len, uint8_t **msg)
+ssize_t cxip_decode_msg(void *buf, size_t buf_len, uint8_t **msg, uint8_t *msg_type, uint16_t *dev_num)
 {
     // Header is incomplete.
     if (buf_len < 3) {
@@ -27,7 +27,7 @@ ssize_t cxip_decode_msg(void *buf, size_t buf_len, uint8_t **msg)
 
     size_t len = (p[1] << 8) | p[2];
 
-    if (len == 0) {
+    if (len < 3) {
         return -1;
     }
 
@@ -40,28 +40,46 @@ ssize_t cxip_decode_msg(void *buf, size_t buf_len, uint8_t **msg)
         *msg = &p[3];
     }
 
+    if (msg_type != NULL) {
+        *msg_type = p[3];
+    }
+
+    if (dev_num != NULL) {
+        *dev_num = (p[4] << 8) | p[5];
+    }
+
     return len;
 }
 
-bool cxip_send_ack(int sock)
+bool cxip_send_ack(int sock, uint16_t dev_num)
 {
-    uint8_t msg[1];
+    uint8_t msg[3];
 
-    msg[0] = (enum cxip_msg_type) ACK;
+    msg[0] = (enum cxip_msg_type) CXIP_MSG_ACK;
+    msg[1] = (dev_num & 0xff00) >> 8;
+    msg[2] = dev_num & 0x00ff;
 
     return send_msg(sock, msg, sizeof(msg), NULL, 0);
 }
 
-bool cxip_decode_ack(uint8_t *msg, size_t msg_len)
+bool cxip_decode_ack(uint8_t *msg, size_t msg_len, uint16_t *dev_num)
 {
-    return (msg_len == 1 && (enum cxip_msg_type) msg[0] == ACK);
+    if (msg_len != 3 || (enum cxip_msg_type) msg[0] != CXIP_MSG_ACK) {
+        return false;
+    }
+
+    if (dev_num != NULL) {
+        *dev_num = (msg[1] << 8) | msg[2];
+    }
+
+    return true;
 }
 
 bool cxip_send_open(int sock, uint16_t dev_num)
 {
     uint8_t msg[3];
 
-    msg[0] = (enum cxip_msg_type) OPEN;
+    msg[0] = (enum cxip_msg_type) CXIP_MSG_OPEN;
     msg[1] = (dev_num & 0xff00) >> 8;
     msg[2] = dev_num & 0x00ff;
 
@@ -70,7 +88,7 @@ bool cxip_send_open(int sock, uint16_t dev_num)
 
 bool cxip_decode_open(uint8_t *msg, size_t msg_len, uint16_t *dev_num)
 {
-    if (msg_len != 3 || (enum cxip_msg_type) msg[0] != OPEN) {
+    if (msg_len != 3 || (enum cxip_msg_type) msg[0] != CXIP_MSG_OPEN) {
         return false;
     }
 
@@ -85,7 +103,7 @@ bool cxip_send_close(int sock, uint16_t dev_num)
 {
     uint8_t msg[3];
 
-    msg[0] = (enum cxip_msg_type) CLOSE;
+    msg[0] = (enum cxip_msg_type) CXIP_MSG_CLOSE;
     msg[1] = (dev_num & 0xff00) >> 8;
     msg[2] = dev_num & 0x00ff;
 
@@ -94,7 +112,7 @@ bool cxip_send_close(int sock, uint16_t dev_num)
 
 bool cxip_decode_close(uint8_t *msg, size_t msg_len, uint16_t *dev_num)
 {
-    if (msg_len != 3 || (enum cxip_msg_type) msg[0] != CLOSE) {
+    if (msg_len != 3 || (enum cxip_msg_type) msg[0] != CXIP_MSG_CLOSE) {
         return false;
     }
 
@@ -109,7 +127,7 @@ bool cxip_send_start(int sock, uint16_t dev_num, uint8_t cmd, uint8_t flags, voi
 {
     uint8_t msg[7];
 
-    msg[0] = (enum cxip_msg_type) START;
+    msg[0] = (enum cxip_msg_type) CXIP_MSG_START;
     msg[1] = (dev_num & 0xff00) >> 8;
     msg[2] = dev_num & 0x00ff;
     msg[3] = cmd;
@@ -129,7 +147,7 @@ bool cxip_send_start(int sock, uint16_t dev_num, uint8_t cmd, uint8_t flags, voi
 
 bool cxip_decode_start(uint8_t *msg, size_t msg_len, uint16_t *dev_num, uint8_t *cmd, uint8_t *flags, void **data, uint16_t *count)
 {
-    if (msg_len < 5 || (enum cxip_msg_type) msg[0] != START) {
+    if (msg_len < 5 || (enum cxip_msg_type) msg[0] != CXIP_MSG_START) {
         return false;
     }
 
@@ -173,7 +191,7 @@ bool cxip_send_status(int sock, uint16_t dev_num, uint8_t status, bool solicited
 {
     uint8_t msg[5];
 
-    msg[0] = (enum cxip_msg_type) STATUS;
+    msg[0] = (enum cxip_msg_type) CXIP_MSG_STATUS;
     msg[1] = (dev_num & 0xff00) >> 8;
     msg[2] = dev_num & 0x00ff;
     msg[3] = status;
@@ -184,7 +202,7 @@ bool cxip_send_status(int sock, uint16_t dev_num, uint8_t status, bool solicited
 
 bool cxip_decode_status(uint8_t *msg, size_t msg_len, uint16_t *dev_num, uint8_t *status, bool *solicited)
 {
-    if (msg_len != 5 || (enum cxip_msg_type) msg[0] != STATUS) {
+    if (msg_len != 5 || (enum cxip_msg_type) msg[0] != CXIP_MSG_STATUS) {
         return false;
     }
 
@@ -210,7 +228,7 @@ bool cxip_send_data(int sock, uint16_t dev_num, void *data, uint16_t count)
 {
     uint8_t msg[3];
 
-    msg[0] = (enum cxip_msg_type) DATA;
+    msg[0] = (enum cxip_msg_type) CXIP_MSG_DATA;
     msg[1] = (dev_num & 0xff00) >> 8;
     msg[2] = dev_num & 0x00ff;
 
@@ -219,7 +237,7 @@ bool cxip_send_data(int sock, uint16_t dev_num, void *data, uint16_t count)
 
 bool cxip_decode_data(uint8_t *msg, size_t msg_len, uint16_t *dev_num, void **data, uint16_t *count)
 {
-    if (msg_len < 3 || (enum cxip_msg_type) msg[0] != DATA) {
+    if (msg_len < 3 || (enum cxip_msg_type) msg[0] != CXIP_MSG_DATA) {
         return false;
     }
 
@@ -242,7 +260,7 @@ bool cxip_send_count(int sock, uint16_t dev_num, uint16_t count)
 {
     uint8_t msg[5];
 
-    msg[0] = (enum cxip_msg_type) COUNT;
+    msg[0] = (enum cxip_msg_type) CXIP_MSG_COUNT;
     msg[1] = (dev_num & 0xff00) >> 8;
     msg[2] = dev_num & 0x00ff;
     msg[3] = (count & 0xff00) >> 8;
@@ -253,7 +271,7 @@ bool cxip_send_count(int sock, uint16_t dev_num, uint16_t count)
 
 bool cxip_decode_count(uint8_t *msg, size_t msg_len, uint16_t *dev_num, uint16_t *count)
 {
-    if (msg_len != 5 || (enum cxip_msg_type) msg[0] != COUNT) {
+    if (msg_len != 5 || (enum cxip_msg_type) msg[0] != CXIP_MSG_COUNT) {
         return false;
     }
 
@@ -268,12 +286,14 @@ bool cxip_decode_count(uint8_t *msg, size_t msg_len, uint16_t *dev_num, uint16_t
     return true;
 }
 
-bool cxip_send_error(int sock, uint8_t num, char *text)
+bool cxip_send_error(int sock, uint16_t dev_num, uint8_t num, char *text)
 {
-    uint8_t msg[2];
+    uint8_t msg[4];
 
-    msg[0] = (enum cxip_msg_type) ERROR;
-    msg[1] = num;
+    msg[0] = (enum cxip_msg_type) CXIP_MSG_ERROR;
+    msg[1] = (dev_num & 0xff00) >> 8;
+    msg[2] = dev_num & 0x00ff;
+    msg[3] = num;
 
     size_t text_len = 0;
 
@@ -284,14 +304,18 @@ bool cxip_send_error(int sock, uint8_t num, char *text)
     return send_msg(sock, msg, sizeof(msg), text, text_len);
 }
 
-bool cxip_decode_error(uint8_t *msg, size_t msg_len, uint8_t *num, char *text, size_t text_size)
+bool cxip_decode_error(uint8_t *msg, size_t msg_len, uint16_t *dev_num, uint8_t *num, char *text, size_t text_size)
 {
-    if (msg_len < 2 || (enum cxip_msg_type) msg[0] != ERROR) {
+    if (msg_len < 4 || (enum cxip_msg_type) msg[0] != CXIP_MSG_ERROR) {
         return false;
     }
 
+    if (dev_num != NULL) {
+        *dev_num = (msg[1] << 8) | msg[2];
+    }
+
     if (num != NULL) {
-        *num = msg[1];
+        *num = msg[3];
     }
 
     if (text != NULL) {
@@ -299,8 +323,8 @@ bool cxip_decode_error(uint8_t *msg, size_t msg_len, uint8_t *num, char *text, s
         // the message included text, or not.
         memset(text, 0, text_size);
 
-        if (msg_len > 2) {
-            strncpy(text, (char *) &msg[2], MIN(msg_len - 2, text_size));
+        if (msg_len > 4) {
+            strncpy(text, (char *) &msg[4], MIN(msg_len - 4, text_size));
         }
     }
 
