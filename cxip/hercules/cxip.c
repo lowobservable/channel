@@ -1,9 +1,10 @@
 #include <stdlib.h>
 
 #include "hercules.h"
+#include "parser.h"
 #include "cxip_protocol.h"
 
-#define CXIP_HOST "10.83.5.62"
+#define CXIP_HOST "127.0.0.1"
 #define CXIP_PORT 3174
 
 #define MSG_BUF_SIZE 16000
@@ -40,6 +41,7 @@ struct cxip_server {
     COND msg_cond;
 };
 
+static bool cxip_parse_args(DEVBLK *dev, int argc, char **argv, struct sockaddr_in *addr, uint16_t *dev_num);
 static struct cxip_server *cxip_connect(struct sockaddr_in *addr, DEVBLK *dev);
 static void cxip_disconnect(struct cxip_server *server);
 static void *cxip_worker(void *arg);
@@ -49,31 +51,36 @@ static ssize_t get_cxip_msg(struct cxip_dev *cxip, void *msg, size_t msg_size);
 
 static bool find_dev(struct cxip_server *server, uint16_t dev_num, DEVBLK **dev, struct cxip_dev **cxip);
 static struct cxip_dev *try_cast_cxip(DEVBLK *dev);
+static bool cxip_parse_dev_num(char *str, uint16_t *num);
 
 static int cxip_close_device(DEVBLK *dev);
 
 static int cxip_init_handler(DEVBLK *dev, int argc, char **argv)
 {
-    UNREFERENCED(argc);
-    UNREFERENCED(argv);
-
     // Close existing device if re-initializing.
     if (dev->dev_data != NULL) {
         (dev->hnd->close)(dev);
     }
 
     struct sockaddr_in addr;
+    uint16_t dev_num;
 
     memset(&addr, 0, sizeof(struct sockaddr_in));
 
     addr.sin_family = AF_INET;
 
-    if (inet_pton(AF_INET, CXIP_HOST, &(addr.sin_addr)) != 1) {
+    if (inet_pton(AF_INET, CXIP_HOST, &addr.sin_addr) != 1) {
         CXIP_LOG("%.4X ERROR: Unable to convert IP address: %s\n", dev->devnum, CXIP_HOST);
         return -1;
     }
 
     addr.sin_port = htons(CXIP_PORT);
+
+    dev_num = dev->devnum;
+
+    if (!cxip_parse_args(dev, argc, argv, &addr, &dev_num)) {
+        return -1;
+    }
 
     struct cxip_dev *cxip;
 
@@ -82,7 +89,7 @@ static int cxip_init_handler(DEVBLK *dev, int argc, char **argv)
     }
 
     cxip->server = NULL;
-    cxip->dev_num = dev->devnum;
+    cxip->dev_num = dev_num;
     cxip->error_sense_pending = false;
 
     hthread_cond_init(&cxip->msg_cond);
@@ -192,10 +199,17 @@ static int cxip_close_device(DEVBLK *dev)
 
 static void cxip_query_device(DEVBLK *dev, char **devclass, int buflen, char *buffer)
 {
-    UNREFERENCED(dev);
-    UNREFERENCED(devclass);
-    UNREFERENCED(buflen);
-    UNREFERENCED(buffer);
+    char filename[PATH_MAX + 1];
+
+    BEGIN_DEVICE_CLASS_QUERY("CXIP", dev, devclass, buflen, buffer);
+
+    struct cxip_dev *cxip = (struct cxip_dev *) dev->dev_data;
+
+    if (cxip == NULL) {
+        return;
+    }
+
+    snprintf(buffer, buflen, "%s %.4X", cxip->server->name, cxip->dev_num);
 }
 
 static void cxip_execute_ccw(DEVBLK *dev, BYTE code, BYTE flags, BYTE chained, U32 count, BYTE prevcode, int ccwseq, BYTE *iobuf, BYTE *more, BYTE *unitstat, U32 *residual)
@@ -408,6 +422,80 @@ HDL_DEVICE_SECTION;
     HDL_DEVICE(CXIP, cxip_device_hndinfo);
 }
 END_DEVICE_SECTION;
+
+static PARSER cxip_args[] = {
+    { "host", "%s" },
+    { "port", "%d" },
+    { "dev",  "%s" },
+    { NULL,   NULL }
+};
+
+static bool cxip_parse_args(DEVBLK *dev, int argc, char **argv, struct sockaddr_in *addr, uint16_t *dev_num)
+{
+    for (int index = 0; index < argc; index++) {
+        char *arg = strdup(argv[index]);
+
+        union {
+            int number;
+            char string[MAX_PARSER_STRLEN + 1];
+        } parsed;
+
+        int result = parser(cxip_args, arg, &parsed);
+
+        if (result == 0) {
+            CXIP_LOG("%.4X ERROR: Unrecognized argument: %s\n", dev->devnum, argv[index]);
+            return false;
+        }
+
+        if (result < 0) {
+            CXIP_LOG("%.4X ERROR: Error parsing %s: %s\n", dev->devnum, cxip_args[abs(result) - 1].key, argv[index]);
+            return false;
+        }
+
+        switch (result) {
+            case 1:
+                if (inet_pton(AF_INET, parsed.string, &addr->sin_addr) != 1) {
+                    CXIP_LOG("%.4X ERROR: Invalid host: %s\n", dev->devnum, parsed.string);
+                    return false;
+                }
+                break;
+
+            case 2:
+                int port = parsed.number;
+
+                if (port < 1 || port > 65535) {
+                    CXIP_LOG("%.4X ERROR: Invalid port: %d\n", dev->devnum, port);
+                    return false;
+                }
+
+                addr->sin_port = htons(port);
+                break;
+
+            case 3:
+                uint16_t num;
+
+                if (!cxip_parse_dev_num(parsed.string, &num)) {
+                    CXIP_LOG("%.4X ERROR: Invalid dev: %s\n", dev->devnum, parsed.string);
+                    return false;
+                }
+
+                // Account for multiple devices being defined.
+                int offset = dev->numconfdev - 1;
+
+                if (num + offset > 0xffff) {
+                    CXIP_LOG("%.4X ERROR: CXIP device number out of range: %.4X + %d\n", dev->devnum, num, offset);
+                    return false;
+                }
+
+                *dev_num = num + offset;
+                break;
+        }
+
+        free(arg);
+    }
+
+    return true;
+}
 
 static struct cxip_server *cxip_connect(struct sockaddr_in *addr, DEVBLK *dev)
 {
@@ -732,4 +820,41 @@ static struct cxip_dev *try_cast_cxip(DEVBLK *dev)
     }
 
     return (struct cxip_dev *) dev->dev_data;
+}
+
+static bool cxip_parse_dev_num(char *str, uint16_t *num)
+{
+    if (str == NULL) {
+        return false;
+    }
+
+    size_t digits = 0;
+
+    for (size_t index = 0; index < strlen(str); index++) {
+        if (isblank((unsigned char) str[index])) {
+            continue;
+        }
+
+        if (!isxdigit((unsigned char) str[index])) {
+            return false;
+        }
+
+        if (++digits > 4) {
+            return false;
+        }
+    }
+
+    char *end;
+
+    errno = 0;
+
+    unsigned long value = strtol(str, &end, 16);
+
+    if (errno != 0 || *end != '\0') {
+        return false;
+    }
+
+    *num = (uint16_t) value;
+
+    return true;
 }
