@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+#define CXIP_PORT 2880
+
 enum cxip_msg_type {
     CXIP_MSG_ACK = 0x00,
     CXIP_MSG_OPEN = 0x01,

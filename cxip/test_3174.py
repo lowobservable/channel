@@ -5,7 +5,7 @@ import struct
 import socket
 import time
 
-CXIP = ('ebaz1', 3174)
+CXIP = ('ebaz1', 2880)
 
 EBCDIC_ENCODING = 'ibm037'
 

@@ -83,7 +83,7 @@ static bool parse_dev_config(char *config, uint16_t *num, uint8_t *addr, int *co
 
 int main(int argc, char **argv)
 {
-    int port = 3174;
+    int port = CXIP_PORT;
     bool frontend_enable = true;
     bool mock_enable = false;
 

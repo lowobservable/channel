@@ -4,9 +4,6 @@
 #include "parser.h"
 #include "cxip_protocol.h"
 
-#define CXIP_HOST "127.0.0.1"
-#define CXIP_PORT 3174
-
 #define MSG_BUF_SIZE 16000
 
 #define CXIP_LOG(...) logmsg(">>> CXIP <<< " __VA_ARGS__)
@@ -69,10 +66,7 @@ static int cxip_init_handler(DEVBLK *dev, int argc, char **argv)
 
     addr.sin_family = AF_INET;
 
-    if (inet_pton(AF_INET, CXIP_HOST, &addr.sin_addr) != 1) {
-        CXIP_LOG("%.4X ERROR: Unable to convert IP address: %s\n", dev->devnum, CXIP_HOST);
-        return -1;
-    }
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
 
     addr.sin_port = htons(CXIP_PORT);
 
